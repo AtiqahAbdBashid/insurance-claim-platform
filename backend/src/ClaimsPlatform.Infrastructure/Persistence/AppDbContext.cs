@@ -1,3 +1,4 @@
+using ClaimsPlatform.Modules.Claims.Contracts;
 using ClaimsPlatform.Modules.Claims.Domain;
 using ClaimsPlatform.Modules.Claims.Persistence;
 using ClaimsPlatform.Modules.Identity.Domain;
@@ -20,6 +21,59 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
     public DbSet<Claim> Claims => Set<Claim>();
     public DbSet<ClaimActivity> ClaimActivities => Set<ClaimActivity>();
     public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
+
+    /// <summary>
+    /// Transactional outbox (D9, §9): pending claim domain events become OutboxMessages inside the same SaveChanges,
+    /// so the claim, its audit entries and its events commit or roll back together. If the save fails, the outbox rows
+    /// are detached and the events stay on the aggregate, so no orphaned or duplicate events are left behind.
+    /// Rows are only persisted here; publishing (logging or Kafka) is the dispatcher's job (milestone 5).
+    /// </summary>
+    public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    {
+        var (claims, outbox) = StageOutbox();
+        try
+        {
+            var result = await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+            claims.ForEach(c => c.ClearPendingEvents());
+            return result;
+        }
+        catch
+        {
+            outbox.ForEach(m => Entry(m).State = EntityState.Detached);
+            throw;
+        }
+    }
+
+    public override int SaveChanges(bool acceptAllChangesOnSuccess)
+    {
+        var (claims, outbox) = StageOutbox();
+        try
+        {
+            var result = base.SaveChanges(acceptAllChangesOnSuccess);
+            claims.ForEach(c => c.ClearPendingEvents());
+            return result;
+        }
+        catch
+        {
+            outbox.ForEach(m => Entry(m).State = EntityState.Detached);
+            throw;
+        }
+    }
+
+    private (List<Claim> Claims, List<OutboxMessage> Outbox) StageOutbox()
+    {
+        var claims = ChangeTracker.Entries<Claim>()
+            .Where(e => e.State is EntityState.Added or EntityState.Modified or EntityState.Unchanged && e.Entity.PendingEvents.Count > 0)
+            .Select(e => e.Entity).ToList();
+        var outbox = claims.SelectMany(c => c.PendingEvents.Select(e => ClaimIntegrationEvents.ToOutbox(c, e)))
+            .Select(e => new OutboxMessage
+            {
+                Id = e.EventId, EventType = e.EventType, MarketCode = e.MarketCode, AggregateId = e.AggregateId,
+                OccurredAt = e.OccurredAt, Payload = e.Payload,
+            }).ToList();
+        OutboxMessages.AddRange(outbox);
+        return (claims, outbox);
+    }
 
     protected override void OnModelCreating(ModelBuilder b)
     {

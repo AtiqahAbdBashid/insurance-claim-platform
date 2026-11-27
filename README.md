@@ -2,7 +2,7 @@
 
 A prototype claims platform for claimants, claims officers and managers across six configurable demo APAC markets (SG, MY, HK, AU, TH, ID). Built as a modular monolith.
 
-> Status: **Milestone 1 (backend foundation) implemented, awaiting review.** The backend provides authentication, reference data, the domain model, persistence and seed data. Claims workflow and reporting endpoints come in later milestones, following [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) §14. The Angular app in `frontend/` is still the approved UI prototype, running on mock data.
+> Status: **Milestone 2 (claims APIs and workflows) implemented, awaiting review.** The backend provides authentication, the complete claim lifecycle API with audit trail, and transactional outbox persistence. Reporting (milestone 3) and event publishing (milestone 5) come later, following [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) §14. The Angular app in `frontend/` is still the approved UI prototype, running on mock data.
 
 ## Repository layout
 
@@ -69,6 +69,25 @@ dotnet ef database update --project backend/src/ClaimsPlatform.Infrastructure --
 | http://localhost:5186/swagger | Interactive API documentation (Development only) |
 | http://localhost:5186/openapi/v1.json | OpenAPI document (Development only) |
 | http://localhost:5186/health | Health check, including database connectivity |
+
+**Endpoints:** all under `/api` (see Swagger for request and response schemas).
+
+| Endpoint | Roles |
+|---|---|
+| `POST /auth/login`, `GET /auth/me`, `GET /markets` | Anonymous (login) / any signed-in user |
+| `POST /claims` | Claimant |
+| `GET /claims`, `GET /claims/{id}`, `GET /claims/{id}/activities` | Any, scoped: claimants see their own claims; staff see their authorised markets |
+| `POST /claims/{id}/assign` | Manager (assign/reassign), ClaimsOfficer (self, unassigned claims only) |
+| `POST /claims/{id}/request-information`, `/approve`, `/reject` | ClaimsOfficer (assignee) |
+| `POST /claims/{id}/respond`, `/withdraw` | Claimant (owner) |
+| `POST /claims/{id}/settle` | ClaimsOfficer (assignee) or Manager |
+| `GET /users/officers` | Manager |
+
+Commands require the claim's current `version`. A stale version returns `409`. Amounts are decimal strings, for example `"3200.50"`.
+
+Lists are paginated (`page`, `pageSize` 1–100, default 20) and return `{ items, page, pageSize, totalCount }`. Every successful command records its audit entries and transactional-outbox events in the same database transaction. The events are stored only: publishing comes in milestone 5.
+
+**Known MVP limitations:** these are listed in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) §11.1. In short, same-timestamp activity ordering, ASCII-only case-insensitive name search, IP-based login rate limiting, and outbox events that are persisted but not yet published.
 
 **Demo login:** call `POST /api/auth/login` with one of the fictional accounts in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) §12, such as `claimant.sg@demo.local`, `officer.sg@demo.local` or `manager.sea@demo.local`, and the demo password you set in user-secrets. In Swagger, select **Authorize** and paste the returned `accessToken`.
 

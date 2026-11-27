@@ -11,13 +11,31 @@ internal sealed class ApiExceptionHandler(IProblemDetailsService problemDetails,
 {
     public async ValueTask<bool> TryHandleAsync(HttpContext http, Exception exception, CancellationToken ct)
     {
+        if (exception is RequestValidationException validation)
+        {
+            http.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return await problemDetails.TryWriteAsync(new ProblemDetailsContext
+            {
+                HttpContext = http,
+                Exception = exception,
+                ProblemDetails = new HttpValidationProblemDetails(validation.Errors.ToDictionary(e => e.Key, e => e.Value))
+                {
+                    Status = StatusCodes.Status400BadRequest,
+                    Title = "One or more fields are invalid.",
+                },
+            });
+        }
+
         var (status, title, detail) = exception switch
         {
             DomainValidationException e => (StatusCodes.Status400BadRequest, "Validation failed.", e.Message),
             BadHttpRequestException => (StatusCodes.Status400BadRequest, "The request body is invalid.", (string?)null),
+            UnauthorizedAccessException => (StatusCodes.Status401Unauthorized, "Unauthorized.", (string?)null),
             DomainForbiddenException e => (StatusCodes.Status403Forbidden, "Forbidden.", e.Message),
+            ResourceNotFoundException e => (StatusCodes.Status404NotFound, "Not found.", e.Message),
             DomainConflictException e => (StatusCodes.Status409Conflict, "Conflict.", e.Message),
             DbUpdateConcurrencyException => (StatusCodes.Status409Conflict, "Conflict.", "The claim was changed by someone else. Reload and try again."),
+            System.Text.Json.JsonException => (StatusCodes.Status400BadRequest, "The request body is invalid.", null),
             _ => (StatusCodes.Status500InternalServerError, "An unexpected error occurred.", null),
         };
 

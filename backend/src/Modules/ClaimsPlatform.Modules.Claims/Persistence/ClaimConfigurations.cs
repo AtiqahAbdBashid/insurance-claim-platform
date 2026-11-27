@@ -27,6 +27,7 @@ public sealed class ClaimConfiguration : IEntityTypeConfiguration<Claim>
 
         b.HasMany(c => c.Activities).WithOne().HasForeignKey(a => a.ClaimId).OnDelete(DeleteBehavior.Restrict);
         b.Navigation(c => c.Activities).UsePropertyAccessMode(PropertyAccessMode.Field);
+        b.Ignore(c => c.PendingEvents); // domain events are not columns; they become OutboxMessages on save
 
         b.HasIndex(c => new { c.MarketCode, c.Status });
         b.HasIndex(c => new { c.AssignedOfficerId, c.Status });

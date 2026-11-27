@@ -88,6 +88,8 @@ public sealed class SeedDataTests(ApiFactory factory) : IClassFixture<ApiFactory
         var result = await scope.ServiceProvider.GetRequiredService<DemoDataSeeder>().SeedAsync();
 
         Assert.Equal(new SeedResult(6, 0, 0), result);
+        await using var outboxDb = factory.NewDbContext();
+        Assert.Equal(0, await outboxDb.OutboxMessages.CountAsync()); // seeded history is not published as new events
         await using var db = factory.NewDbContext();
         Assert.Equal((6, 16, 24), (await db.Markets.CountAsync(), await db.Users.CountAsync(), await db.Claims.CountAsync()));
     }
@@ -155,6 +157,9 @@ public sealed class PersistenceBehaviourTests(ApiFactory factory) : IClassFixtur
         var stored = await check.Claims.Include(c => c.Activities).SingleAsync(c => c.ClaimNumber == "SG-2026-9TXB3R6P");
         Assert.Equal(officers[0].Id, stored.AssignedOfficerId);
         Assert.Single(stored.Activities, a => a.Action == ClaimActivityAction.Assigned); // the losing write left no audit row
+        // ...and no orphaned outbox rows: only the winner's ClaimStatusChanged + ClaimAssigned were committed.
+        Assert.Equal(["ClaimAssigned", "ClaimStatusChanged"], check.OutboxMessages.Where(o => o.AggregateId == stored.Id).Select(o => o.EventType).AsEnumerable().Order().ToArray());
+        Assert.Empty(db2.ChangeTracker.Entries<OutboxMessage>()); // failed save detached its staged outbox rows
     }
 
     [Fact]

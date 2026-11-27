@@ -23,6 +23,7 @@ public static class IdentityModule
         services.AddSingleton(jwt);
         services.AddSingleton<JwtTokenService>();
         services.AddScoped<CurrentUserScope>();
+        services.AddScoped<ClaimsPlatform.SharedKernel.Users.IUserDirectory, UserDirectory>();
         services.AddSingleton<IPasswordHasher<User>, PasswordHasher<User>>();
         services.AddSingleton<DummyPasswordHash>();
         services.AddLoginRateLimiting(configuration);

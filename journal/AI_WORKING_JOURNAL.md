@@ -477,3 +477,124 @@ Only decisions approved by the author are recorded here.
   - the staged set contains no `*.db`, `bin`/`obj`, `node_modules`, `dist`, user-secrets file or secret values;
   - last full run: build clean, **144/144 tests passing**.
 - **Status:** Milestone 1 complete and ready for the author's commit. No commits were made by the AI, and milestone 2 has not started.
+
+### 2026-11-27: Milestone 2 — claims APIs, business workflows and transactional outbox
+- **Prompt (author, abridged):**
+  > "Act as a Senior ASP.NET Core Software Engineer … You are now authorised to begin Milestone 2: Claims APIs and Business Workflows."
+
+  It had nine sections:
+  1. Claimant functionality: submit, own list and detail, visible activities, respond, withdraw, view decisions. Identity, market and currency come from the database.
+  2. Officer functionality: queue, filters, search, pick-up, request information, approve, reject, settle.
+  3. Manager functionality: authorised-market claims, eligible officers, assign and reassign. Reporting deferred.
+  4. Business rules: reuse the domain, no rules in handlers, version-based concurrency, 404 out of scope.
+  5. Audit and visibility: atomic audit entries, server-side redaction, no misleading audit entries on failure.
+  6. **Asynchronous event foundation:** the approved event contracts and a transactional outbox, with no broker; distinguish persisted from published events.
+  7. API contracts and OpenAPI.
+  8. Tests.
+  9. Live verification.
+
+  **Restrictions:** no frontend changes, no reporting, no deferred features, no commits.
+
+**Author decisions applied:**
+- D1–D28 and the scope above.
+- **Outbox persistence brought forward into milestone 2** at the author's request. §14 is updated so milestone 5 now covers dispatch and publishing.
+
+**AI implementation choices (for review):**
+- **Endpoint placement:** the Claims HTTP endpoints are in the API host (`Api/Endpoints/ClaimsEndpoints.cs`), not in the module, so the Claims module stays free of ASP.NET Core (the milestone 1 decision). Identity keeps its own endpoints. **Pending approval.**
+- **Application layer (`ClaimsService`, no MediatR):**
+  - validates request shape (field-level 400s), resolves the scope with `ApplyScope` (404 outside it), checks `version` (409 `StaleVersionException`), then calls exactly one domain method and saves once;
+  - the `Claim` aggregate still owns every rule, and role checks are repeated in the service as defence in depth;
+  - submission takes the claimant id, market and currency from the database; client-supplied `marketCode`, `currencyCode` and `claimantId` are ignored;
+  - the reference uses `ClaimReferenceWriter` with the bounded retry.
+- **Cross-module lookups:** `IUserDirectory` (SharedKernel interface, Identity implementation), as planned in §3. It returns names, roles, markets and active status only, never email or password data.
+- **Domain events:** recorded by the same `Claim` methods after all guards pass, so a failed action raises nothing:
+  - `ClaimSubmitted` (submit only);
+  - `ClaimAssigned` (with `previousOfficerId` on reassignment);
+  - `ClaimStatusChanged` (every transition);
+  - `ClaimDecisionMade` (claimant-facing explanation and decimal-string amount only).
+- **Outbox:** `AppDbContext.SaveChanges[Async]` converts pending events into `OutboxMessages` (the §9 envelope: eventId, eventType, schemaVersion, occurredAt, market, claimId, claimNumber, actor, data) inside the same save. On failure it detaches the staged rows. On success it clears the events. Seeded history raises no events. **Rows are persisted only: `ProcessedAt` stays NULL and nothing is published to Kafka.**
+- **Responses:**
+  - claim responses add a **staff-only `claimant` field**;
+  - lists return `{ items, page, pageSize, totalCount }`;
+  - submission returns **201 + Location**;
+  - activities follow the §8.2 DTO (claimant: Public only, actor `You` / `Claims team`, no userId, fullName or visibility);
+  - claimants get 400 for `assignedTo`;
+  - search by claimant name is staff-only.
+- **ProblemDetails mapping added:** `RequestValidationException` → 400 with an `errors` map; `ResourceNotFoundException` → 404; inactive account mid-token → 401; JSON errors → 400.
+
+**Challenges (AI):**
+- An `await` inside a lambda in a test, and nullability warnings, caused a compile error. The first test run after it therefore used stale API test binaries, and I discarded those results.
+- One wrong test expectation: six actions give version 6, not 7.
+- A bug in the live-verification script (return arity).
+- All were fixed. No production-code defects were found by the tests.
+
+**Verification (actually run):**
+- `dotnet build`: 0 warnings, 0 errors. EF reports no pending model changes, so no migration was needed.
+- **`dotnet test`: 167 passed, 0 failed** (117 domain, 50 integration; was 144). The concurrency test was stable across 3 consecutive full runs. New coverage:
+  - submission (valid and 7 invalid shapes, persisting nothing);
+  - the full lifecycle to settlement;
+  - rejection, and no actions after a final decision;
+  - withdrawal by the owner only;
+  - claimant isolation;
+  - cross-market 404/403/400;
+  - role policies;
+  - assignment and reassignment rules;
+  - parallel assignment (one 200, one 409, one audit row, one `ClaimAssigned`);
+  - stale version and missing version;
+  - invalid transitions and rule violations leaving (version, activities, outbox) unchanged;
+  - claimant redaction;
+  - search, filters and paging;
+  - domain events, and payloads without internal notes;
+  - no outbox rows from seeding, and none from a failed concurrent save.
+- **Live run** (a separate instance on port 5199 with a scratch database and throwaway secrets; the author's API on 5186 and `claims.db` were untouched):
+  - **Lifecycle:** submit 201 (v1, SGD `"3200.50"`) → assign 200 (v2) → request information 200 (v3) → respond 200 (v4) → approve `"3000.00"` 200 (v5) → settle 200 (v6).
+  - The claimant trail showed `You` / `Claims team` only, with no internal note and no staff ids or names.
+  - **Rejection:** manager assigned to Marcus Lim 200 → reject 200 → claimant withdraw 409; the claimant sees the decision explanation.
+  - **Access:** claimant2 on claimant.sg's claim 404 (activities 404); officer.my on an SG claim 404; manager.north on an SG claim 404; officer.my `?market=SG` 403; a claimant approving 403. claimant2's list returned 4 claims, all theirs; manager.north's list covered AU and HK only.
+  - **Concurrency:** two simultaneous assignments with version 1 gave 200 and 409; a stale version gave 409.
+  - **Outbox:** ClaimSubmitted 3, ClaimAssigned 3, ClaimStatusChanged 8, ClaimDecisionMade 2. That matches the successful actions exactly. No rows contain the internal-note marker, and all 16 are unpublished (`ProcessedAt` NULL).
+
+- **Author's review / changes:** Pending milestone 2 review. No commits made.
+
+### 2026-11-27: Milestone 2 review — approvals, final verification and sign-off
+- **Prompt (author, abridged):**
+  > "I have reviewed the Milestone 2 completion report. Approved decisions 1–9 … Final verification: pagination maximum; filtering/search/pagination never bypass ownership or market restrictions; claimant-facing responses expose no internal notes or staff identities; every mutation produces audit entries and outbox events atomically; failures and conflicts leave no orphans; build, test, frontend unchanged, nothing sensitive tracked … Include the outstanding Milestone 1 journal sign-off without rewriting or fabricating historical entries."
+
+**Author decisions (approved), recorded as D29–D33:**
+1. The Claims endpoints stay in the API host, and the Claims module stays independent of ASP.NET Core (D29).
+2. The staff-only `claimant` field, provided claimant-facing responses expose no unnecessary personal information (D30).
+3. The paginated list response (D31).
+4. 201 Created with `Location` on submission (D31).
+5. `assignedTo` = `me` / `unassigned` / officer id, subject to access-scope validation (D31).
+6. Outbox persistence in milestone 2; dispatch and Kafka publishing in milestone 5 (D32).
+7. `ClaimSubmitted` is the only creation event, and `ClaimStatusChanged` covers transitions between existing states (D33).
+8. **AI recommendation deferred by the author:** the activity sequence number is deferred beyond the MVP. The same-timestamp ordering limitation is documented (§11.1).
+9. **Limitation accepted by the author:** the SQLite ASCII-only case-insensitive search limitation (§11.1).
+
+**Milestone 1 sign-off entry:** the entry "Milestone 1 sign-off — authentication verified manually and automatically" was written earlier, and was staged but missing from commit `30c355d`. It remains in the file **unchanged**; nothing historical was rewritten.
+
+**AI work in this step (verification only; no production-code changes and no new features):**
+- Added 4 integration tests (`ClaimsScopeAndAtomicityTests`):
+  1. **Scope:** filters, search and paging can't widen scope. A claimant searching another claimant's reference or name gets 0 results; `?market=MY` gets 403; `assignedTo` gets 400. MY and HK/AU staff searching SG names, references or SG officers get no SG claims. Page-by-page results match the full list. `pageSize=100` gives 200, while `pageSize=101` and `page=0` give 400.
+  2. **Claimant-facing responses** (list, detail, activities) contain no staff names, no `assignedOfficer`/`claimant` fields, no seeded internal-note text and no officer GUID.
+  3. **Per-command audit and outbox deltas**, checked exactly:
+     - submit +1 activity / `ClaimSubmitted`;
+     - assign +1 / `ClaimAssigned` + `ClaimStatusChanged`;
+     - reassign +1 / `ClaimAssigned`;
+     - request-information and respond +1 / `ClaimStatusChanged`;
+     - approve with notes +2 / `ClaimStatusChanged` + `ClaimDecisionMade`;
+     - settle +1 / `ClaimStatusChanged`;
+     - reject +1 / `ClaimStatusChanged` + `ClaimDecisionMade`;
+     - withdraw +1 / `ClaimStatusChanged`.
+
+     Each command also increments the version by exactly 1.
+  4. **Atomicity:** a save that fails inside the transaction (a foreign-key violation from a non-existent officer) persists no claim change, activity or outbox row, and detaches the staged outbox rows.
+- Earlier milestone 2 tests already cover concurrency conflicts leaving one audit row and one event, stale versions and invalid transitions leaving the database unchanged, and redaction of claimant activities.
+- Documentation: ARCHITECTURE.md (D29–D33, §10 note marked approved, §9 status, new §11.1 "Known limitations") and README (pagination, atomic audit/outbox, limitations).
+
+**Verification (actually run):**
+- `dotnet build`: 0 warnings, 0 errors.
+- **`dotnet test`: 171 passed, 0 failed** (117 domain, 54 integration).
+- **Repository:** frontend unchanged; no `*.db`, `bin`/`obj`, `node_modules` or `dist` files tracked or waiting to be committed; no secret values found.
+
+- **Status:** Milestone 2 is ready for the author's commit. No commits were made by the AI, and milestone 3 has not started.

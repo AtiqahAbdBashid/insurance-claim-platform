@@ -49,6 +49,11 @@ Scope: 2–3 hour technical assessment prototype
 | D26 | **Angular CLI deferred until the frontend milestone, then installed per project with a pinned version** (as a devDependency, run through `npx ng`), not globally | Reproducible builds and no machine-wide dependency. Nothing is installed during the backend milestones. |
 | D27 | **Login hardening:**<br>• every login runs exactly one PBKDF2 verification, using a per-process dummy hash when the email is unknown;<br>• unknown email, wrong password and inactive account get an identical 401 ProblemDetails;<br>• built-in ASP.NET Core rate limiting on `POST /api/auth/login`: a fixed window per client IP, 10 attempts per 60 s by default, configurable under `RateLimiting:Login`, 429 ProblemDetails with `Retry-After`. | Reduces account enumeration through response content or timing, and slows password guessing, using only framework features. |
 | D28 | **The backend API contract is authoritative for frontend integration** (§8.4). Backend GUIDs, seed data and reporting figures win over the temporary UI-prototype mock. | The mock was built for design approval only. The API is the system of record. |
+| D29 | **Claims HTTP endpoints live in the API host** (`Api/Endpoints/ClaimsEndpoints.cs`). The Claims module has no ASP.NET Core dependency | Keeps the domain and application layers transport-agnostic (the D7 condition) without an extra abstraction |
+| D30 | **Staff-only `claimant {id, fullName}` field on claim responses.** It is omitted entirely from claimant-facing responses, which carry no staff identities or other people's personal data | Staff queues need the claimant's name; claimants don't need data about themselves echoed back or about anyone else |
+| D31 | **Paginated claim list** `{ items, page, pageSize, totalCount }`: `pageSize` 1–100 (default 20), newest first. **201 Created + `Location`** for submission. **`assignedTo` = `me` / `unassigned` / officer id**, staff only, applied *within* the caller's access scope | Bounded responses, standard REST semantics, and filters that can only narrow (never widen) scope |
+| D32 | **Outbox persistence delivered in milestone 2; dispatch and Kafka publishing deferred to milestone 5** | Events are captured reliably now; delivery infrastructure is added later without changing domain code |
+| D33 | **`ClaimSubmitted` is the only event on creation.** `ClaimStatusChanged` represents transitions between existing lifecycle states | Creation is not a transition; consumers get one unambiguous creation event |
 
 ---
 
@@ -386,8 +391,8 @@ JWT claims: `sub`, `role`, `market` (home), `markets` (authorised, multi-valued)
 
 | Method | Route | Roles | Body / Query |
 |---|---|---|---|
-| POST | `/claims` | Claimant | `{ claimType, policyNumber, incidentDate, description, claimedAmount: "4200.50" }`. **No market or currency field**; both come from the claimant's market. |
-| GET | `/claims` | Any (scoped) | `?market=&status=&claimType=&assignedTo=&page=&pageSize=` |
+| POST | `/claims` | Claimant | `{ claimType, policyNumber, incidentDate, description, claimedAmount: "4200.50" }`. **No market or currency field**; both come from the claimant's market. Returns **201 Created** with `Location`. |
+| GET | `/claims` | Any (scoped) | `?market=&status=&claimType=&assignedTo=&search=&page=&pageSize=`. `assignedTo` = `me`, `unassigned` or an officer id (staff only). `search` matches the claim reference, and for staff also claimant names. `pageSize` is 1–100 (default 20). Returns `{ items, page, pageSize, totalCount }`, newest first |
 | GET | `/claims/{id}` | Any (scoped) | |
 | GET | `/claims/{id}/activities` | Any (scoped; claimants see `Public` only) | |
 | POST | `/claims/{id}/assign` | Manager, ClaimsOfficer (self, `Submitted` only) | `{ officerId, version }`. Also performs a Manager reassignment when the claim is `UnderReview` or `PendingInformation` |
@@ -398,7 +403,7 @@ JWT claims: `sub`, `role`, `market` (home), `markets` (authorised, multi-valued)
 | POST | `/claims/{id}/withdraw` | Claimant | `{ version }` |
 | POST | `/claims/{id}/settle` | ClaimsOfficer, Manager | `{ version }` |
 
-Example claim response, staff view. The claimant view leaves out `assignedOfficer` (D21):
+Example claim response, staff view. The claimant view leaves out the staff-only fields `assignedOfficer` and `claimant` entirely (D21). All command responses return the updated claim, including the new `version`:
 
 ```json
 {
@@ -406,7 +411,7 @@ Example claim response, staff view. The claimant view leaves out `assignedOffice
   "market": { "code": "SG", "name": "Singapore" },
   "currencyCode": "SGD", "claimedAmount": "4200.50", "approvedAmount": null,
   "status": "UnderReview", "decisionExplanation": null,
-  "assignedOfficer": { "id": "…", "fullName": "…" },
+  "claimant": { "id": "…", "fullName": "…" }, "assignedOfficer": { "id": "…", "fullName": "…" },
   "incidentDate": "2026-11-20", "submittedAt": "2026-11-21T02:14:00Z", "version": 3
 }
 ```
@@ -509,6 +514,14 @@ The milestone 0.5 UI prototype uses temporary mock interfaces. When it's connect
 
 Monetary values are serialised as **decimal strings** with `currencyCode` (`"4200.50"`), formatted to the currency's precision (§6.3), so no precision is lost in transit. An approval therefore emits both `ClaimStatusChanged`, which state-tracking consumers need, and `ClaimDecisionMade`, which finance and notification consumers need.
 
+**Implementation status (milestone 2):**
+- Outbox rows are **persisted**: written in the same `SaveChanges`, and so the same transaction, as the claim and its activities.
+- **Nothing is published yet.** Every row stays `ProcessedAt = NULL` until the dispatcher and publisher arrive in milestone 5.
+- A failed save detaches its staged outbox rows, so no orphaned events are left behind.
+- Seeded demo history raises no events.
+- Submission raises `ClaimSubmitted` only (D33). `ClaimStatusChanged` is raised for transitions between existing lifecycle states.
+- Events from one action share `occurredAt`.
+
 **Flow:**
 1. The aggregate raises domain events.
 2. `SaveChanges` maps them to `OutboxMessages` in the same transaction.
@@ -521,6 +534,8 @@ Monetary values are serialised as **decimal strings** with `currencyCode` (`"420
 ---
 
 ## 10. Solution structure
+
+> **Endpoint placement (D29, approved):** the Claims HTTP endpoints live in `ClaimsPlatform.Api/Endpoints/ClaimsEndpoints.cs`. The Claims module (Domain, Application, Persistence, Contracts) has no ASP.NET Core reference. Identity keeps its own endpoints.
 
 ```
 ClaimsPlatform.sln                       # at repo root; references backend/src and tests
@@ -619,6 +634,18 @@ journal/
 
 ---
 
+### 11.1 Known limitations (accepted for the MVP)
+
+| Limitation | Impact | Decision |
+|---|---|---|
+| **Activities written in the same save share `occurredAt`.** For example, `Approved` and `InternalNote` from one approval appear in database order, not a guaranteed order | Cosmetic, in the staff timeline only. Claimants never see the internal entry | Accepted. An activity sequence number is deferred beyond the MVP |
+| **Claimant-name search uses SQLite `LIKE`**, which is case-insensitive for ASCII letters only | Names with non-ASCII characters must match case exactly | Accepted for the MVP. A database with collation support would remove it |
+| **The duplicate-reference detector identifies the column from SQLite's message text** (§6.1) | Provider-specific | Accepted. Pinned by regression tests |
+| **Login rate limiting is partitioned by client IP** (D27) | Behind a proxy it needs forwarded-header configuration | Accepted. Not needed locally |
+| **Outbox rows are persisted, not published** (D32) | `ProcessedAt` stays NULL until milestone 5 | By design |
+
+---
+
 ## 12. Seeded demo data (fictional)
 
 **About the data (D23):**
@@ -676,10 +703,10 @@ Checked on 2026-11-27:
 | 0 | Architecture and planning | ✔ Complete |
 | 0.5 | Frontend UI prototype on mock data, for design approval | ✔ Complete (design approved) |
 | 1 | **Backend foundation:**<br>• `global.json` (D20), solution and modules;<br>• domain model with the lifecycle (§7.2), money rules (§6.3) and reference generation with bounded retry (§6.1);<br>• EF Core + SQLite, initial migration, concurrency token;<br>• JWT auth, roles, `MarketAccessScope`, login hardening (D27);<br>• idempotent fictional seed (D23);<br>• OpenAPI/Swagger, ProblemDetails, health, CORS;<br>• tests | ✔ Implemented. Build and tests pass; awaiting the author's commit |
-| 2 | **Claims workflow API (Claims module):**<br>• submit, list and detail;<br>• activities (§8.2 DTO);<br>• assign/reassign, request-information, respond, approve, reject, settle, withdraw;<br>• `version` checks, market filters (§4.5), claimant visibility;<br>• tests | Full lifecycle works through the API; 403/404/409 and visibility tests pass |
+| 2 | **Claims workflow API:**<br>• submit, list (filters, search, paging), detail;<br>• activities (§8.2 DTO, server-side redaction);<br>• assign/reassign, request-information, respond, approve, reject, settle, withdraw;<br>• officers list;<br>• `version` checks, market filters (§4.5);<br>• **transactional outbox persistence of the four §9 events**;<br>• tests | ✔ Implemented. 167 tests pass; live lifecycle, rejection, access-control and concurrency checks passed; awaiting review |
 | 3 | **Reporting module** (new `ClaimsPlatform.Modules.Reporting` project): dashboard, workload, exposure (D24) with market filters; tests | Figures match the seed data exactly and respect the market filter |
 | 4 | **Frontend integration:** connect the approved Angular UI to the API following §8.4 (auth interceptor, guards, real data) | The claimant → officer → manager flow works in the browser |
-| 5 | **Outbox and events:** the four event contracts (§9), `OutboxDispatcher`, logging publisher; final README | Events appear in the log after each action |
+| 5 | **Event publishing:** `OutboxDispatcher` (`BackgroundService`), `IIntegrationEventPublisher` with a logging publisher, retry and `Attempts` handling. The Kafka adapter remains a stretch goal. Outbox *persistence* was delivered in milestone 2. Final README | Persisted events are marked `ProcessedAt` after publishing and appear in the log |
 | Stretch | Kafka publisher + docker-compose broker, per-market approval limits, idempotency keys | n/a |
 | Deferred | `ClaimDocuments` and file uploads, unprompted claimant submissions (D18), a standalone internal-notes endpoint (D21), foreign-exchange conversion (D11) | n/a |
 

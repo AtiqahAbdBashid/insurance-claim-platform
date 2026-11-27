@@ -150,8 +150,8 @@ public sealed class DemoDataSeeder(AppDbContext db, IMarketCatalog markets, IPas
         DateTime After(double hours) => t = t.AddHours(hours);
 
         var claim = Claim.Submit(s.Ref, claimant.Id, market, s.Type, s.Policy, DateOnly.Parse(s.Incident), s.Description, s.Claimed, t);
-        if (s.Status == ClaimStatus.Withdrawn) { claim.Withdraw(claimant.Id, After(30)); return claim; }
-        if (s.Officer is null) return claim;
+        if (s.Status == ClaimStatus.Withdrawn) { claim.Withdraw(claimant.Id, After(30)); claim.ClearPendingEvents(); return claim; }
+        if (s.Officer is null) { claim.ClearPendingEvents(); return claim; }
 
         var officer = byKey[s.Officer];
         if (s.ReassignedFrom is not null)
@@ -173,6 +173,7 @@ public sealed class DemoDataSeeder(AppDbContext db, IMarketCatalog markets, IPas
             claim.Settle(officer.Id, UserRole.ClaimsOfficer, After(96));
 
         if (claim.Status != s.Status) throw new InvalidOperationException($"Seed claim {s.Ref} ended in {claim.Status}, expected {s.Status}.");
+        claim.ClearPendingEvents(); // seeded history is not published as new integration events
         return claim;
     }
 }

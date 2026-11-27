@@ -6,10 +6,11 @@ using ClaimsPlatform.SharedKernel.Security;
 namespace ClaimsPlatform.Modules.Claims.Domain;
 
 /// <summary>
-/// Claim aggregate root. The only place lifecycle transitions (ARCHITECTURE.md §7, D7), amount invariants (§6.3)
-/// and audit entries (D8, §6.2) are produced. Every mutation increments <see cref="Version"/> (concurrency token).
-/// Role/market authorisation is applied by the application layer before calling these methods; the aggregate
-/// additionally guards ownership and assignee rules so they cannot be bypassed.
+/// Claim aggregate root. The only place lifecycle transitions (ARCHITECTURE.md §7, D7), amount invariants (§6.3),
+/// audit entries (D8, §6.2) and domain events (§9) are produced. Every mutation increments <see cref="Version"/>
+/// (concurrency token). Role/market authorisation is applied by the application layer before calling these methods;
+/// the aggregate additionally guards ownership and assignee rules so they cannot be bypassed. Every guard runs before
+/// any state change, so a rejected action leaves no state, audit entry or event behind.
 /// </summary>
 public sealed class Claim
 {
@@ -17,6 +18,7 @@ public sealed class Claim
     public const int MaxPolicyNumberLength = 30;
 
     private readonly List<ClaimActivity> _activities = [];
+    private readonly List<ClaimDomainEvent> _pendingEvents = [];
 
     private Claim() { } // EF Core
 
@@ -41,6 +43,10 @@ public sealed class Claim
     public int Version { get; private set; }
 
     public IReadOnlyList<ClaimActivity> Activities => _activities;
+
+    /// <summary>Events raised since the last successful save; written to the outbox by the persistence layer.</summary>
+    public IReadOnlyList<ClaimDomainEvent> PendingEvents => _pendingEvents;
+    public void ClearPendingEvents() => _pendingEvents.Clear();
 
     public static Claim Submit(string claimNumber, Guid claimantId, MarketDefinition market, ClaimType claimType,
         string policyNumber, DateOnly incidentDate, string description, decimal claimedAmount, DateTime nowUtc)
@@ -69,6 +75,7 @@ public sealed class Claim
             Version = 1,
         };
         claim.Record(claimantId, UserRole.Claimant, ClaimActivityAction.Submitted, null, ClaimStatus.Submitted, null, ActivityVisibility.Public, nowUtc);
+        claim._pendingEvents.Add(new ClaimSubmittedEvent(claimantId, UserRole.Claimant, nowUtc, market.CurrencyDecimals));
         return claim;
     }
 
@@ -80,9 +87,10 @@ public sealed class Claim
         if (Status == ClaimStatus.Submitted)
         {
             AssignedOfficerId = officerId;
-            Transition(ClaimStatus.UnderReview, nowUtc);
+            Transition(ClaimStatus.UnderReview, actorUserId, actorRole, nowUtc);
             Record(actorUserId, actorRole, ClaimActivityAction.Assigned, ClaimStatus.Submitted, ClaimStatus.UnderReview,
                 $"Assigned to {officerName} ({officerId}).", ActivityVisibility.Internal, nowUtc);
+            _pendingEvents.Add(new ClaimAssignedEvent(actorUserId, actorRole, nowUtc, officerId, null));
             return;
         }
 
@@ -96,6 +104,7 @@ public sealed class Claim
         Touch(nowUtc);
         Record(actorUserId, actorRole, ClaimActivityAction.Reassigned, Status, Status,
             $"Reassigned from officer {previous} to {officerName} ({officerId}).", ActivityVisibility.Internal, nowUtc);
+        _pendingEvents.Add(new ClaimAssignedEvent(actorUserId, actorRole, nowUtc, officerId, previous));
     }
 
     public void RequestInformation(Guid officerId, string question, DateTime nowUtc)
@@ -103,7 +112,7 @@ public sealed class Claim
         EnsureStatus(ClaimAction.RequestInformation, ClaimStatus.UnderReview);
         EnsureAssignee(officerId);
         RequireText(question, "Question", MaxTextLength);
-        Transition(ClaimStatus.PendingInformation, nowUtc);
+        Transition(ClaimStatus.PendingInformation, officerId, UserRole.ClaimsOfficer, nowUtc);
         Record(officerId, UserRole.ClaimsOfficer, ClaimActivityAction.InformationRequested, ClaimStatus.UnderReview,
             ClaimStatus.PendingInformation, question.Trim(), ActivityVisibility.Public, nowUtc);
     }
@@ -114,7 +123,7 @@ public sealed class Claim
         EnsureStatus(ClaimAction.Respond, ClaimStatus.PendingInformation);
         EnsureOwner(claimantId);
         RequireText(response, "Response", MaxTextLength);
-        Transition(ClaimStatus.UnderReview, nowUtc);
+        Transition(ClaimStatus.UnderReview, claimantId, UserRole.Claimant, nowUtc);
         Record(claimantId, UserRole.Claimant, ClaimActivityAction.InformationProvided, ClaimStatus.PendingInformation,
             ClaimStatus.UnderReview, response.Trim(), ActivityVisibility.Public, nowUtc);
     }
@@ -132,10 +141,11 @@ public sealed class Claim
         ApprovedAmount = approvedAmount;
         DecisionExplanation = explanation;
         DecidedAt = nowUtc;
-        Transition(ClaimStatus.Approved, nowUtc);
+        Transition(ClaimStatus.Approved, officerId, UserRole.ClaimsOfficer, nowUtc);
         if (notes is not null) Record(officerId, UserRole.ClaimsOfficer, ClaimActivityAction.InternalNote, null, null, notes, ActivityVisibility.Internal, nowUtc);
         var summary = $"Approved {CurrencyCode} {MoneyRules.Format(approvedAmount, market.CurrencyDecimals)}." + (explanation is null ? "" : " " + explanation);
         Record(officerId, UserRole.ClaimsOfficer, ClaimActivityAction.Approved, ClaimStatus.UnderReview, ClaimStatus.Approved, summary, ActivityVisibility.Public, nowUtc);
+        _pendingEvents.Add(new ClaimDecisionMadeEvent(officerId, UserRole.ClaimsOfficer, nowUtc, ClaimStatus.Approved, approvedAmount, market.CurrencyDecimals, explanation));
     }
 
     public void Reject(Guid officerId, string decisionExplanation, string? internalNotes, DateTime nowUtc)
@@ -147,9 +157,10 @@ public sealed class Claim
 
         DecisionExplanation = decisionExplanation.Trim();
         DecidedAt = nowUtc;
-        Transition(ClaimStatus.Rejected, nowUtc);
+        Transition(ClaimStatus.Rejected, officerId, UserRole.ClaimsOfficer, nowUtc);
         if (notes is not null) Record(officerId, UserRole.ClaimsOfficer, ClaimActivityAction.InternalNote, null, null, notes, ActivityVisibility.Internal, nowUtc);
         Record(officerId, UserRole.ClaimsOfficer, ClaimActivityAction.Rejected, ClaimStatus.UnderReview, ClaimStatus.Rejected, DecisionExplanation, ActivityVisibility.Public, nowUtc);
+        _pendingEvents.Add(new ClaimDecisionMadeEvent(officerId, UserRole.ClaimsOfficer, nowUtc, ClaimStatus.Rejected, null, null, DecisionExplanation));
     }
 
     /// <summary>Approved → Settled by the assigned officer, or a manager (whose market authorisation is checked by the caller).</summary>
@@ -158,7 +169,7 @@ public sealed class Claim
         EnsureStatus(ClaimAction.Settle, ClaimStatus.Approved);
         if (actorRole != UserRole.Manager) EnsureAssignee(actorUserId);
         SettledAt = nowUtc;
-        Transition(ClaimStatus.Settled, nowUtc);
+        Transition(ClaimStatus.Settled, actorUserId, actorRole, nowUtc);
         Record(actorUserId, actorRole, ClaimActivityAction.Settled, ClaimStatus.Approved, ClaimStatus.Settled, null, ActivityVisibility.Public, nowUtc);
     }
 
@@ -168,7 +179,7 @@ public sealed class Claim
         EnsureStatus(ClaimAction.Withdraw, ClaimStatus.Submitted, ClaimStatus.UnderReview, ClaimStatus.PendingInformation);
         EnsureOwner(claimantId);
         var from = Status;
-        Transition(ClaimStatus.Withdrawn, nowUtc);
+        Transition(ClaimStatus.Withdrawn, claimantId, UserRole.Claimant, nowUtc);
         Record(claimantId, UserRole.Claimant, ClaimActivityAction.Withdrawn, from, ClaimStatus.Withdrawn, null, ActivityVisibility.Public, nowUtc);
     }
 
@@ -187,10 +198,12 @@ public sealed class Claim
         if (ClaimantId != claimantId) throw new DomainForbiddenException("Only the claimant who submitted this claim can perform this action.");
     }
 
-    private void Transition(ClaimStatus to, DateTime nowUtc)
+    private void Transition(ClaimStatus to, Guid actorUserId, UserRole actorRole, DateTime nowUtc)
     {
+        var from = Status;
         Status = to;
         Touch(nowUtc);
+        _pendingEvents.Add(new ClaimStatusChangedEvent(actorUserId, actorRole, nowUtc, from, to));
     }
 
     private void Touch(DateTime nowUtc)
