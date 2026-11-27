@@ -12,7 +12,7 @@ Instructions for AI-assisted development in this repository. This is a **2–3 h
 
 - **Backend:** C# on ASP.NET Core Web API (.NET 10 LTS), EF Core, SQLite, Swagger/OpenAPI, xUnit.
 - **Frontend:** Angular + TypeScript.
-- **Messaging:** Kafka. Only event contracts and the transactional outbox for now. No broker setup until the core application is complete.
+- **Messaging:** Kafka through Confluent.Kafka 2.16.0, optional (D38). Dispatch is off by default (`Messaging:Provider=None`). No broker infrastructure is part of the repository.
 - **SDK:** `global.json` pins .NET SDK `10.0.404`, because .NET 11 is also installed. Create it at the start of backend implementation (D20).
 
 ## Implementation order
@@ -32,7 +32,7 @@ Instructions for AI-assisted development in this repository. This is a **2–3 h
 
 - **Modular monolith:** Identity, Claims and Reporting modules, plus SharedKernel and Infrastructure. Modules interact only through public interfaces.
 - **REST** for synchronous operations, using task-based command endpoints (`/approve`, `/reject`, …), not generic status updates.
-- **Asynchronous events** are written to `OutboxMessages` in the **same transaction** as the state change. They're published through `IIntegrationEventPublisher`, with a logging publisher now and a Kafka implementation later.
+- **Asynchronous events** are written to `OutboxMessages` in the **same transaction** as the state change. When enabled, `OutboxDispatcher` publishes them through `IIntegrationEventPublisher` (Kafka) with at-least-once delivery. Never present log output or a fake publisher as real delivery, and never claim exactly-once.
 - **The domain layer is transport-agnostic**: no HTTP types or status codes in `SharedKernel` or the module `Domain/` folders. The Claims module has no ASP.NET Core reference. The API layer maps domain exceptions to ProblemDetails.
 - **The backend API contract is authoritative** (D28, ARCHITECTURE §8.4). Never reshape the API to fit the UI-prototype mock.
 - **The claim lifecycle** is enforced only inside the `Claim` aggregate, following the transition matrix in ARCHITECTURE §7.2. Invalid transitions return 409. Only the owning claimant may withdraw, and never after a decision.

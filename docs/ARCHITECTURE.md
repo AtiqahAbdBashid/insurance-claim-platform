@@ -1,7 +1,82 @@
 # Insurance Claims Management Platform — Architecture
 
-Status: **Milestone 0 (architecture) and 0.5 (UI prototype) complete. Milestone 1 (backend foundation) implemented 2026-11-27 and awaiting the author's review.** No application code yet. An earlier backend prototype was removed on 2026-11-27 and kept under the local git tag `backend-prototype-snapshot`. This document is the approved source of truth. All decisions D1–D26 are approved by the author.
+Status: **All milestones (0–5) implemented, 2026-11-27.** This document describes the final implementation. Sections marked *Recommendation* describe future work that is **not** implemented. An earlier discarded prototype is preserved under the local git tag `backend-prototype-snapshot`. All decisions D1–D38 were approved by the author.
 Scope: 2–3 hour technical assessment prototype
+
+---
+
+## 0. Final implementation overview
+
+### 0.1 System context
+
+```mermaid
+flowchart LR
+    C[Claimant] -->|HTTPS, browser| UI
+    O[Claims officer] -->|browser| UI
+    M[Manager] -->|browser| UI
+    UI[Angular SPA<br/>frontend/claims-web] -->|REST + JWT bearer<br/>JSON, decimal strings| API[ASP.NET Core API<br/>modular monolith]
+    API -->|EF Core| DB[(SQLite<br/>claims.db)]
+    API -.->|optional, async<br/>outbox dispatcher| K[(Kafka<br/>claims.lifecycle.v1)]
+    K -.-> X[Downstream consumers<br/>not part of this project]
+```
+
+### 0.2 Components (as built)
+
+```mermaid
+flowchart TB
+    subgraph Host[ClaimsPlatform.Api]
+      E1[Auth endpoints · Identity module] --- E2[ClaimsEndpoints] --- E3[ReportingEndpoints]
+      EH[ApiExceptionHandler → ProblemDetails] --- RL[Rate limiter · CORS · OpenAPI]
+    end
+    subgraph Modules
+      ID[Identity<br/>User, JWT, CurrentUserScope, UserDirectory]
+      CL[Claims<br/>Claim aggregate, lifecycle, events, ClaimsService, contracts]
+      RP[Reporting<br/>read-only queries]
+    end
+    SK[SharedKernel<br/>markets, money rules, roles, MarketAccessScope, errors]
+    subgraph Infra[Infrastructure]
+      CTX[AppDbContext<br/>migrations, UTC convention, outbox staging in SaveChanges]
+      SEED[DemoDataSeeder]
+      DISP[OutboxDispatcher → OutboxProcessor → IIntegrationEventPublisher<br/>KafkaIntegrationEventPublisher]
+    end
+    Host --> ID & CL & RP
+    CL --> SK
+    RP --> CL & SK
+    ID --> SK
+    Infra --> ID & CL & SK
+```
+
+The Claims and Reporting modules have **no ASP.NET Core dependency** (D29): their HTTP endpoints live in the host.
+
+### 0.3 Role and market access (enforced on the server)
+
+| Capability | Claimant | ClaimsOfficer | Manager |
+|---|---|---|---|
+| Claims visible | Own claims only | Home market | Authorised markets (home + grants) |
+| Submit / respond / withdraw | ✔ (own; respond only when asked; withdraw before a decision) | — | — |
+| Self-assign an unassigned claim | — | ✔ | — |
+| Assign / reassign | — | — | ✔ (officer in the claim's market) |
+| Request info / approve / reject | — | ✔ (assignee only) | — |
+| Settle | — | ✔ (assignee) | ✔ |
+| Activity view | Public entries, staff identities redacted | All entries | All entries |
+| `/reports/dashboard`, `/reports/exposure` (financial) | — | — | ✔ |
+| `/reports/workload`, `/reports/performance` | — | ✔ home market (D36) | ✔ |
+| Officer directory | — | — | ✔ |
+
+Outside your scope → **404**. Wrong role or an unauthorised market filter → **403**. Unknown market → **400**.
+
+### 0.4 Synchronous vs asynchronous
+
+| Operation | Mode | Notes |
+|---|---|---|
+| Login, queries, claim commands, reports | **Synchronous REST** | Each command is one database transaction: claim row + `ClaimActivities` + `OutboxMessages` |
+| Integration-event publishing | **Asynchronous**, optional | `OutboxDispatcher` (BackgroundService) → Kafka. Off by default. Claim commands never wait for, or depend on, Kafka |
+
+### 0.5 Implemented vs recommended
+
+**Implemented:** everything in §0.1–§0.4 and §1–§14.
+
+**Recommendations (not implemented):** see §15. Examples: multi-instance dispatch, production auth, managed database, consumer services.
 
 ---
 
@@ -58,6 +133,7 @@ Scope: 2–3 hour technical assessment prototype
 | D35 | **Historical performance endpoint** `GET /reports/performance?market=&from=&to=`, Manager only. Built from `ClaimActivities` and attributed to the **actual actor**. Officer metrics: approvals, rejections, settlements, decisions (approvals + rejections), mean and median days from submission to decision (null when there are none). Manager settlements are listed separately. Window in UTC: `from` inclusive, `to` exclusive. No rankings, targets or SLAs | Meets the assessment's team-performance visibility requirement with exact, auditable attribution |
 | D36 | **Officers may read `/reports/workload` and `/reports/performance`, restricted to their home market.** `/reports/dashboard` and `/reports/exposure` stay Manager-only | Gives officers the team visibility the assessment requires without exposing financial exposure. It reuses the `Staff` policy and the existing `MarketAccessScope` (an officer's scope is just their home market) |
 | D37 | **Frontend integration (milestone 4):** typed `HttpClient` services per API area, with the base URL in `src/environments/environment.ts` (`http://localhost:5186`). JWT bearer via a functional interceptor; the token and expiry are kept in `sessionStorage` (§8.5); `/api/auth/me` restores the session at app start; role route guards are for usability only. The mock persona switcher and all mock data were removed; nothing falls back to mock data | One authoritative contract (D28), minimal dependencies, and a clearly stated MVP security posture |
+| D38 | **Event publishing (milestone 5):**<br>• `OutboxDispatcher` (BackgroundService) → `OutboxProcessor` (bounded batch, oldest first, mark `ProcessedAt` only after broker acknowledgement, stop at the first failure) → `IIntegrationEventPublisher`;<br>• `KafkaIntegrationEventPublisher` (Confluent.Kafka 2.16.0, `acks=all`, idempotent producer, key = claimId, the stored envelope unchanged);<br>• capped exponential backoff;<br>• **`Messaging:Provider=None` (default) registers no publisher and no dispatcher.** Events are retained, and no logging publisher is ever presented as delivery. This supersedes the 'logging publisher' wording in D9 | Reliable at-least-once delivery without making Kafka a dependency of synchronous claim operations. Honest about what has actually been published |
 
 ---
 
@@ -73,7 +149,7 @@ Scope: 2–3 hour technical assessment prototype
 │  IUserDirectory                             │                             │
 ├──────────────┴──────────────────────────────┴─────────────────────────────┤
 │  SharedKernel: IMarketCatalog, MarketAccessScope, ICurrentUser, Money     │
-│  Infrastructure: AppDbContext, migrations, seeding, OutboxDispatcher      │
+│  Infrastructure: AppDbContext, migrations, seeding, outbox, Kafka dispatch │
 └───────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -523,7 +599,7 @@ This is **not production-grade authentication**. It is a local MVP design.
 
 ## 9. Integration events (Kafka-ready)
 
-**Topic:** `claims.lifecycle.v1` · **Key:** `claimId`, which keeps events for one claim in order · **Delivery:** at least once, so consumers dedupe on `eventId`.
+**Topic:** `claims.lifecycle.v1` · **Key:** `claimId`, so all events for one claim go to the same partition and are stored in the order they were published (see §9.1 for limits on same-timestamp events) · **Delivery:** at least once, so consumers dedupe on `eventId`.
 
 **Envelope:**
 
@@ -548,22 +624,40 @@ This is **not production-grade authentication**. It is a local MVP design.
 
 Monetary values are serialised as **decimal strings** with `currencyCode` (`"4200.50"`), formatted to the currency's precision (§6.3), so no precision is lost in transit. An approval therefore emits both `ClaimStatusChanged`, which state-tracking consumers need, and `ClaimDecisionMade`, which finance and notification consumers need.
 
-**Implementation status (milestone 2):**
-- Outbox rows are **persisted**: written in the same `SaveChanges`, and so the same transaction, as the claim and its activities.
-- **Nothing is published yet.** Every row stays `ProcessedAt = NULL` until the dispatcher and publisher arrive in milestone 5.
-- A failed save detaches its staged outbox rows, so no orphaned events are left behind.
-- Seeded demo history raises no events.
-- Submission raises `ClaimSubmitted` only (D33). `ClaimStatusChanged` is raised for transitions between existing lifecycle states.
-- Events from one action share `occurredAt`.
+**Flow (implemented):**
+1. The `Claim` aggregate raises domain events.
+2. `AppDbContext.SaveChanges` maps them to `OutboxMessages` in the **same transaction** as the claim and its activities. A failed save detaches the staged rows (D32). Seeded history raises no events. Submission raises `ClaimSubmitted` only (D33).
+3. `OutboxDispatcher` (when enabled) runs `OutboxProcessor` each poll: up to `BatchSize` unpublished rows, ordered by `OccurredAt, Id`. Each is published through `IIntegrationEventPublisher`, then `ProcessedAt` is saved.
+   - On failure, `Attempts` and a truncated `LastError` (exception type and message, never the payload) are saved, and the pass stops.
+   - The next poll waits `PollIntervalSeconds × 2^failures`, capped at `MaxBackoffSeconds` (default 5 s → 300 s).
+4. `KafkaIntegrationEventPublisher` produces to `Messaging:Kafka:Topic` (default `claims.lifecycle.v1`): key = `claimId`; value = the stored envelope; headers `eventId`, `eventType`, `schemaVersion`. It waits for the delivery report (`acks=all`, idempotent producer, `MessageTimeoutMs`).
 
-**Flow:**
-1. The aggregate raises domain events.
-2. `SaveChanges` maps them to `OutboxMessages` in the same transaction.
-3. `OutboxDispatcher` (a `BackgroundService`) polls unprocessed rows and calls `IIntegrationEventPublisher`, then marks them processed or increments `Attempts`.
+**Configuration** (`Messaging` section; broker credentials only via user-secrets or environment `Messaging:Kafka:Settings:*`):
 
-**Publishers** (selected with `Messaging:Provider`):
-- `Logging` is the default. It writes the event to the structured log.
-- `Kafka` comes later. It will be a `Confluent.Kafka` implementation of the same interface, with no change to domain or application code.
+| Setting | Default | Meaning |
+|---|---|---|
+| `Provider` | `None` | `None`: nothing published; events retained. `Kafka`: registers the Kafka publisher |
+| `Dispatcher:Enabled` | `false` | Starts the background dispatcher (requires `Provider=Kafka`) |
+| `Dispatcher:BatchSize` / `PollIntervalSeconds` / `MaxBackoffSeconds` | 50 / 5 / 300 | Bounded batches and retry backoff |
+| `Kafka:BootstrapServers` / `Topic` / `MessageTimeoutMs` | `localhost:9092` / `claims.lifecycle.v1` / 10000 | Broker connection |
+
+The startup log states explicitly whether dispatch is enabled or disabled.
+
+### 9.1 Delivery guarantees and failure handling
+
+| Property | Behaviour |
+|---|---|
+| **Atomicity** | Event rows commit or roll back with the claim change. No event is published for an uncommitted change, and no committed change lacks its event row |
+| **Delivery** | **At-least-once. Not exactly-once.** `ProcessedAt` is set only after the broker acknowledges. A crash or failure between acknowledgement and the `ProcessedAt` save republishes that event on the next pass. The idempotent producer removes duplicates caused by the producer's own retries, but not duplicates caused by an outbox re-send |
+| **Consumer idempotency** | Every message carries `eventId` (in the envelope and as a header), equal to the outbox row id. Consumers should record processed `eventId`s (a unique key or processed-events table) and skip repeats |
+| **Ordering** | **Best effort, not a strict guarantee.** Rows are published ordered by `occurredAt`, then `Id`, and a pass stops at the first failure, so a row is never published before an *earlier-ordered* row that failed. Kafka keeps each partition (key = `claimId`) in the order it received the events. **Limits:**<br>• events raised by one action share `occurredAt` and are ordered by random GUID, so for example `ClaimStatusChanged` vs `ClaimAssigned` from one assignment may arrive in either order;<br>• timestamps have the clock's resolution, so two actions on one claim within the same instant also fall back to GUID order;<br>• the dispatcher was not verified against a real broker.<br>Consumers should use `eventType` and `data.fromStatus`/`toStatus` rather than relying on arrival order within an action. There's no ordering across claims or partitions |
+| **Broker outage** | Claim operations are unaffected (they never call Kafka). Publishing fails with a timeout; rows stay pending with `Attempts`/`LastError`; retries back off up to 5 minutes; everything pending is published once the broker returns |
+| **Poison message** | A row that can never be published blocks later rows (head-of-line blocking, the price of ordering). The payloads are produced by our own code, so this is mainly a broker or configuration issue. *Recommendation:* a max-attempts dead-letter flag plus alerting |
+| **Shutdown** | The dispatcher loop observes the host's cancellation token and stops promptly. An in-flight publish is cancelled; its row stays pending and doesn't count as a failed attempt |
+| **Concurrency** | **Single dispatcher instance assumed.** Two API instances with dispatch enabled could publish the same rows twice (still at-least-once, but more duplicates). *Recommendation:* enable dispatch on one instance only, or claim rows with a lease column (`LockedUntil`) |
+| **Logging** | Event id and type only. Payloads (policy numbers, amounts, explanations) are never logged |
+
+**Verification status:** the publisher boundary, retries, backoff, cancellation, the hosted dispatcher, and the real Kafka client against an **unreachable** broker are covered by automated tests. **Delivery to a running Kafka broker has not been verified**, because no broker or Docker was available in the development environment.
 
 ---
 
@@ -709,7 +803,7 @@ journal/
 
 Every market has at least one claimant, because a claim's market comes from its claimant (§4.4). Singapore has two claimants and two officers (D23).
 
-**Claims (about 30). The seed must guarantee:**
+**Claims (24, approved in D23). The seed must guarantee:**
 - **Every status** appears in SG. Every other market has at least 3 claims across different statuses.
 - **SG workload is uneven** between `officer.sg` and `officer2.sg`, so the workload report shows a real comparison.
 - **Both SG claimants have claims**, so the demo (and API tests) can show that `claimant.sg` can't see `claimant2.sg`'s claims (the result is 404).
@@ -747,10 +841,33 @@ Checked on 2026-11-27:
 | 2 | **Claims workflow API:**<br>• submit, list (filters, search, paging), detail;<br>• activities (§8.2 DTO, server-side redaction);<br>• assign/reassign, request-information, respond, approve, reject, settle, withdraw;<br>• officers list;<br>• `version` checks, market filters (§4.5);<br>• **transactional outbox persistence of the four §9 events**;<br>• tests | ✔ Implemented. 167 tests pass; live lifecycle, rejection, access-control and concurrency checks passed; awaiting review |
 | 3 | **Reporting module** (`ClaimsPlatform.Modules.Reporting`): dashboard (claims summary), exposure (D24), workload, **historical performance (D35)**, all with market filters; tests | ✔ Implemented. 190 tests pass; live figures and attribution reconciled independently; ready to commit |
 | 4 | **Frontend integration:** the approved Angular UI connected to the API following §8.4 and §8.5 (auth interceptor, guards, real data, role-based screens, conflict handling) | ✔ Implemented and accepted. Angular production build passes; 191 backend tests pass; HTTP contract replay passed; **author's manual browser acceptance: 21/21 checks passed** (journal) |
-| 5 | **Event publishing:** `OutboxDispatcher` (`BackgroundService`), `IIntegrationEventPublisher` with a logging publisher, retry and `Attempts` handling. The Kafka adapter remains a stretch goal. Outbox *persistence* was delivered in milestone 2. Final README | Persisted events are marked `ProcessedAt` after publishing and appear in the log |
+| 5 | **Event publishing:** `OutboxDispatcher`, `OutboxProcessor`, `KafkaIntegrationEventPublisher` (D38); final README and docs | ✔ Implemented. 201 backend tests pass. Real broker delivery **not verified** (no broker available) |
 | Stretch | Kafka publisher + docker-compose broker, per-market approval limits, idempotency keys | n/a |
 | Deferred | `ClaimDocuments` and file uploads, unprompted claimant submissions (D18), a standalone internal-notes endpoint (D21), foreign-exchange conversion (D11) | n/a |
 
 Every milestone includes its own tests. If time runs short, cut from the bottom. Milestones 1–3 already show the domain, security, multi-market scoping, reporting and tests.
 
 Every milestone ends with `dotnet build` and `dotnet test` (and the Angular build and tests once the frontend exists) actually run, with the real results reported.
+
+---
+
+## 15. Security trade-offs, scalability and production recommendations
+
+*Everything in this section except the first table describes **recommendations that are not implemented**.*
+
+**Security posture (as built):**
+
+| Area | MVP decision | Production recommendation |
+|---|---|---|
+| Tokens | HS256 JWT, 60 min, `sessionStorage` (§8.5) | An OIDC identity provider; HttpOnly SameSite cookies or a backend-for-frontend; refresh tokens; key rotation via a key vault |
+| Secrets | user-secrets / environment variables | A secret manager (Key Vault, Secrets Manager); Kafka SASL/TLS credentials from the vault |
+| Rate limiting | Per-IP fixed window on login | Forwarded headers behind a proxy; per-account lockout; a WAF |
+| Data | SQLite file on disk | A managed relational database (SQL Server or PostgreSQL), encryption at rest, backups |
+
+**Scalability:**
+- **Stateless API:** the API holds no session state (JWT), so it can scale horizontally once SQLite is replaced, because SQLite is single-writer.
+- **Reporting:** queries aggregate on demand. At larger scale, add indexes, read replicas, or pre-aggregated snapshots.
+- **Outbox:** move to multi-instance-safe dispatch (leases or `SELECT … FOR UPDATE SKIP LOCKED` on PostgreSQL), add archival of processed rows, and add a dead-letter path.
+- **Kafka:** partition by `claimId` and size the topic for consumer parallelism. A schema registry would help version the event contracts.
+
+**Deferred features (not implemented):** document uploads; unprompted claimant submissions; a standalone internal-notes endpoint; foreign-exchange conversion; notification consumers; an activity sequence number; frontend unit tests (Vitest).

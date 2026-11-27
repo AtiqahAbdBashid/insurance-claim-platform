@@ -861,3 +861,149 @@ Only decisions approved by the author are recorded here.
   - token-expiry sign-out via the timer;
   - the absence of frontend unit tests (still an open decision).
 - **Status:** Milestone 4 accepted by the author's manual testing. Ready for the author's commit. No commits made by the AI.
+
+### 2026-11-27: Retrospective addendum — prompts made before this journal existed
+- **Why this entry:** the journal was created after the first planning exchanges. The final review found those earlier prompts weren't recorded.
+- **Source:** reconstructed from the same working session's conversation. These are summaries of prompts that actually happened, not new decisions.
+- **Placement:** appended here, rather than inserted, so the existing chronology is untouched.
+
+**Prompts and outcomes, in order:**
+
+1. **Initial brief (author):**
+   > "Act as a Senior Software Architect … Insurance Claims Management Platform … modular monolith … REST … Kafka event contracts … role-based authorization … audit history … six APAC markets … decimal types … Present your architecture and wait for my approval … Do not overengineer."
+   - **AI:** proposed entities, schema, lifecycle, endpoints, folder structure, rules and the plan, and asked four questions.
+2. **Author decisions:**
+   - SG, MY, HK, AU, TH, ID as configurable demo markets (assumptions, not official);
+   - JWT with seeded fictional users, three roles, backend enforcement;
+   - Kafka limited to contracts + outbox at first;
+   - .NET 10 LTS, verifying the SDK before generating anything;
+   - update the architecture documentation.
+   - **AI:** found that no .NET SDK was installed and gave installation guidance; wrote `docs/ARCHITECTURE.md`.
+3. **Additional requirement (author): multi-market support.**
+   - A market on users and claims; officers limited to their market; managers across authorised markets; market filters on reports; market-code validation; no hard-coded market logic.
+   - **AI:** added config-driven markets, `UserMarketAccess` and the filter semantics. It also proposed replacing the Team entity with market scope, later approved as D14.
+4. **Author instruction:** remind the author to update this journal after significant decisions, never fabricating entries or recording unapproved decisions. This was saved as an AI working preference.
+5. **Author request:** create the project structure inside the working directory, organised into backend, frontend, docs, tests and journal folders.
+   - **AI:** verified the working directory, created the folder skeleton, and noted that the SDK was still missing.
+6. **Author request: restructure as frontend-only.**
+   - **AI:** found that a partially built backend had appeared, with most source files missing, and recommended a snapshot before any removal.
+   - The author **overrode** the frontend-only direction and returned the project to the architecture phase. That is the first dated entry in this journal.
+
+### 2026-11-27: Milestone 5 — asynchronous event publishing, final verification and submission readiness
+- **Prompt (author, abridged):**
+  > "Act as a Senior Software Engineer specialising in distributed systems … implement the final milestone: Asynchronous Event Publishing, Final Verification and Submission Readiness."
+
+  It had eight sections:
+  1. A background dispatcher: bounded batches, mark only after success, bounded retry, graceful shutdown, no sensitive logs; at-least-once semantics documented.
+  2. A minimal Kafka publisher, with the dependency pinned and ARM64 compatibility checked; credentials outside source; claimId key; an explicit disable option; runnable without Kafka; **no logging publisher presented as Kafka delivery**; no infrastructure without approval.
+  3. Tests, clearly separating real-Kafka checks from fake-publisher ones.
+  4. Full regression.
+  5. A self-sufficient README.
+  6. Final architecture documentation.
+  7. Journal completeness, with no fabrication.
+  8. Repository hygiene, including a history scan.
+
+  No commits.
+
+**AI implementation choices (D38):**
+- **Environment check first:** no Docker, Kafka install or listener on port 9092. `Confluent.Kafka` **2.16.0** (latest stable) was pinned; its bundled `librdkafka.redist` includes `osx-arm64`.
+- **`Infrastructure/Messaging`:**
+  - **`MessagingOptions`:** `Provider` None/Kafka, plus dispatcher and Kafka settings. Extra librdkafka settings come from user-secrets or environment variables only.
+  - **`KafkaIntegrationEventPublisher`:** `acks=all`, idempotent producer, key = claimId, the stored envelope unchanged, headers eventId/eventType/schemaVersion; it waits for the delivery report.
+  - **`OutboxProcessor`:**
+    - bounded batch, oldest first;
+    - marks `ProcessedAt` only after acknowledgement;
+    - on failure records `Attempts`/`LastError` and stops the pass, to preserve order;
+    - logs ids and types only.
+  - **`OutboxDispatcher`:** a BackgroundService that drains full batches, uses `NextDelay` exponential backoff capped at 300 s, and honours cancellation.
+- **Default `Provider=None`:** no publisher or dispatcher is registered, events are retained, and the startup log says "Outbox dispatch DISABLED … NOT published". There is no logging publisher, as the author required, which supersedes the D9 wording.
+
+**Bug found by the tests and fixed (AI):**
+- **The bug:** I registered `OutboxProcessor` unconditionally. Development DI validation then failed at startup, because no publisher exists with `Provider=None`. **The API would not have started with the default configuration.**
+- **How it was caught:** two existing Development-environment tests failed.
+- **The fix:** register the processor only together with the Kafka publisher; the tests register their own.
+
+**Documentation:**
+- **README rewritten for assessors:** overview, features, pinned stack, prerequisites, secrets, backend/DB/seed, frontend, demo accounts, URLs, the demo walkthrough, an API summary, tests, Kafka setup and outage behaviour, limitations. Every referenced path, profile and tag was checked to exist.
+- **ARCHITECTURE.md:**
+  - status updated (it was still stale at milestone 1);
+  - new §0 with system-context and component diagrams, the role/market access matrix, and synchronous vs asynchronous operations;
+  - D38;
+  - §9 rewritten to the final flow and configuration, removing the stale "logging publisher is the default";
+  - new §9.1 delivery guarantees;
+  - new §15 security trade-offs, scalability and *recommendations* (labelled as not implemented);
+  - roadmap row 5.
+- **CLAUDE.md:** messaging rules updated.
+
+**Verification (actually run):**
+- `dotnet restore` (up to date), `dotnet build` (0 warnings).
+- **`dotnet test`: 201 passed, 0 failed** (117 domain, 84 integration; was 191), on 2 consecutive runs. The 10 new tests:
+
+  | Test | What it checks | Publisher used |
+  |---|---|---|
+  | Publishes in order | `eventId` = row id, key = claimId, decimal string kept, `ProcessedAt` set only after success, no re-send of processed rows | **Fake** |
+  | Failure then retry | Failure leaves rows pending, records Attempts/LastError and stops the pass; the retry then publishes both in the original order | **Fake** |
+  | Cancellation | A cancelled publish stops promptly, the row stays pending, and Attempts stays 0 | **Fake** |
+  | Backoff (5 cases) | Exponential, capped at 300 s | n/a |
+  | Hosted dispatcher | Publishes submit + assign + status changes + decision in the background; `ProcessedAt` set; host shutdown in under 10 s | **Fake** |
+  | Kafka unavailable | Claim submit 201; processing fails with `ProduceException`; the row stays pending | **Real `KafkaIntegrationEventPublisher`** against unreachable `127.0.0.1:1` |
+
+- **Frontend:** `npm ci` OK; `ng build` (production) OK (317 kB initial / 86 kB transferred). **No frontend unit tests exist.**
+- **Live runs** (isolated API on port 5199, scratch database, throwaway secrets; the author's API and `claims.db` untouched):
+  1. **Default config:** health OK; submit 201; the outbox row stays pending with 0 attempts; the log shows dispatch **DISABLED … NOT published**.
+  2. **`Provider=Kafka`, dispatcher on, broker `127.0.0.1:1`:** submit 201; the log shows dispatch ENABLED, the dispatcher started, and "publish failed … attempt 1", then "… attempt 2" after backoff; `LastError` = "ProduceException: Local: Message timed out"; the row stays pending; on shutdown, "dispatcher stopped; unpublished events remain in the outbox".
+- **NOT verified:**
+  - delivery to a running Kafka broker;
+  - a real consumer receiving messages;
+  - publishing after a broker recovers.
+
+  **No broker or Docker was available, and no infrastructure was installed without approval.**
+- **Repository hygiene:**
+  - no `*.db`/WAL/SHM, `bin`/`obj`, `node_modules`, `dist`, `.angular`, `secrets.json` or `.env` files tracked or pending; all git-ignored;
+  - **history scan of all 8 commits** (counts only, no values printed): 0 JWT-like tokens, 0 literal signing keys, 0 literal demo passwords, 0 private keys, 0 database or secrets files ever committed;
+  - `git diff --check` clean.
+  - Reminder: part of an *earlier* local JWT key was once printed into the conversation (not git), and the author rotated it at the time.
+- **Human verification on record:** the author's milestone 4 manual acceptance, 21/21 (see that entry). No new manual browser checks were run by the AI.
+
+- **Status:** submission-ready, pending the author's final approval and commit. No commits were made by the AI.
+
+### 2026-11-27: Final submission-readiness review and author's final approval
+- **Prompt (author, abridged):**
+  > "I have reviewed and approved Milestone 5. I accept the documented MVP limitations … Do not expand the implementation further. Perform one final submission-readiness review: 1 fresh-clone README check … 9 git diff --check … Record my final approval … Do not create a Git commit."
+
+**Author decisions:**
+- **Milestone 5 approved.**
+- **Accepted MVP limitations:**
+  - real Kafka broker delivery unverified;
+  - single-dispatcher assumption;
+  - head-of-line blocking;
+  - `sessionStorage` token storage;
+  - SQLite limitations;
+  - no automated frontend tests.
+
+**AI review (actually run, documentation fixes only; no code, dependency or infrastructure changes):**
+1. **Fresh-clone simulation:**
+   - exported exactly the files that will be committed (`git ls-files -co --exclude-standard`, 128 files: 0 database files, 0 `node_modules`, 0 `bin`/`obj`) to a scratch folder;
+   - `dotnet --version` 10.0.404; restore, build (0 warnings), **test 201/201**;
+   - the API started with secrets from environment variables (the README's documented alternative; values generated for that run only), on port 5199 because the author's API holds 5186;
+   - it created a **new** `claims.db` (16 users, 24 claims, 6 markets); health, Swagger and OpenAPI returned 200; the log showed "Outbox dispatch DISABLED";
+   - `npm ci` and `ng build` succeeded (Angular CLI 22.3.0, project-local);
+   - the author's database and user-secrets were not used.
+2. **All 16 demo logins returned 200** on a fresh database.
+   - The first attempt hit **429 after 10 logins**: that is the approved rate limit (D27) working as designed. The re-run raised `RateLimiting:Login:PermitLimit` via an environment variable for that run only.
+   - The README now documents this behaviour.
+3. **Documentation fixes:**
+   - **Ordering overstated:** ARCHITECTURE §9 said the claimId key "keeps events for one claim in order", and §9.1 implied stronger ordering than implemented. Both now say **best effort**: same-action events share `occurredAt` and are ordered by random GUID; same-instant actions fall back to GUID order; consumers should use `fromStatus`/`toStatus` rather than arrival order. The README states the same, and that exactly-once and strict ordering are not claimed.
+   - **Stale seed count:** §12 "about 30" claims corrected to 24 (D23).
+   - **README:**
+     - terminal 1 / terminal 2 labels;
+     - all 16 demo emails written in full;
+     - a list of every configuration value (required, committed non-secret, optional);
+     - a 429 note;
+     - a new "Assessment requirements coverage" table mapping each requirement to its implementation and documented limitations.
+4. **Kafka is explicitly optional:** the default `Provider=None`, the README section, and the startup log all say so.
+5. **Journal check:** the actual prompts are recorded as "Prompt (author, abridged)". The pre-journal prompts appear only in the entry titled "Retrospective addendum — prompts made before this journal existed", which is labelled as reconstructed and appended without altering earlier entries.
+6. **Chubb and proprietary check:** the only occurrence of "Chubb" in tracked files is the journal quoting the author's design restriction ("no Chubb branding"). There are no Chubb logos, assets or information; the only image asset is the project's own "CP" `favicon.svg`.
+7. **Hygiene:** nothing generated or sensitive is tracked or pending; `git diff --check` is clean.
+
+- **Status:** **The author has approved the final state. The project is ready for the author's final commit and submission.** No commits were made by the AI.
