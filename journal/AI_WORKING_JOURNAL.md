@@ -598,3 +598,164 @@ Only decisions approved by the author are recorded here.
 - **Repository:** frontend unchanged; no `*.db`, `bin`/`obj`, `node_modules` or `dist` files tracked or waiting to be committed; no secret values found.
 
 - **Status:** Milestone 2 is ready for the author's commit. No commits were made by the AI, and milestone 3 has not started.
+
+### 2026-11-27: Milestone 3 — reporting, analytics and backend verification
+- **Prompt (author, abridged):**
+  > "Act as a Senior ASP.NET Core Software Engineer with experience in insurance claims management and financial reporting systems … implement Milestone 3: Reporting, Analytics and Backend Verification."
+
+  It had nine sections:
+  1. A Reporting module with read-only queries, database-level aggregation, and no new infrastructure.
+  2. A claims summary.
+  3. Financial exposure per D24, with exact decimals, decimal strings, per market and currency, and zero values.
+  4. Officer workload: current assignee, zero-claim officers, unassigned claims separately.
+  5. Team performance "specified in ARCHITECTURE.md", with no fabricated data and limitations reported.
+  6. Security and market access.
+  7. API contracts.
+  8. Tests.
+  9. Live verification and independent reconciliation.
+
+  **The prompt's own rule:** "The approved architecture is authoritative … Report material conflicts rather than silently changing the architecture."
+
+**Conflicts identified (AI) and how I handled them, without changing the architecture:**
+
+| Prompt asks for | Approved architecture | Handling |
+|---|---|---|
+| A "claims summary" endpoint | §8.3 `GET /reports/dashboard` | Implemented on the approved route, adding `totalClaims` and `unassignedClaims` (additive fields) |
+| "Team performance metrics specified in ARCHITECTURE.md" | §8.3 specifies **none** | **Not implemented.** Proposal below, for the author's decision |
+| Officer access "per the approved role-access matrix" | §8.3: reporting is **Manager only** | Officers get 403 |
+| Workload "completed claims where applicable" | §8.3 workload = open counts by status + oldest open age | Not included. Attributing completed claims to the *current* assignee would misstate who completed them (see the proposal) |
+
+**AI implementation choices:**
+- **Module:** a new `ClaimsPlatform.Modules.Reporting` project, referencing SharedKernel and Claims (entity types only, one direction). It has no ASP.NET Core reference; endpoints are in the API host, following the D29 pattern.
+- **Data access:** the shared `DbContext` with `AsNoTracking`. **Database-level aggregation:** one `GroupBy(market, status)` query with `Count` and `Sum(ClaimedAmount)`/`Sum(ApprovedAmount)`, which translate to EF's exact `ef_sum`. The three exposure figures are combined in C# `decimal`. No caching.
+- **Definitions** (all per market and currency; markets with no data return zeros):
+  - **Exposure (D24):** open = Σ claimed (Submitted, UnderReview, PendingInformation); approved unpaid = Σ **approved** amount (Approved); combined = open + approved. Settled, Rejected and Withdrawn are excluded.
+  - **Dashboard:** total = all claims; outstanding = open + Approved; unassigned = Submitted with no officer; the distribution lists all 7 statuses.
+  - **Workload:** active = UnderReview + PendingInformation + Approved, by current assignee. Every active officer in scope is listed, including those with zero claims. Unassigned claims are reported per market. Oldest active submission time and age in whole days.
+  - Every response includes `generatedAt` in UTC.
+
+**Team performance proposal (not implemented; awaiting the author):**
+- **Accurate data source:** `ClaimActivities` already records who performed each action and when.
+  - Claims approved or rejected by an officer = the `ActorUserId` on `Approved`/`Rejected` activities.
+  - Claims settled = the actor on `Settled` activities.
+  - Resolution duration = from `Submitted` to the decision, measured from activity timestamps.
+
+  This gives exact historical attribution, unlike the current assignee.
+- **Simplest form:** `GET /reports/performance?market=&from=&to=` (Manager only). Per officer: decisions approved, decisions rejected, settlements, and median and mean days from submission to decision, plus market-level totals.
+- **No rankings, SLAs or targets.**
+- **Caveats:**
+  - durations are computed in memory over activity rows, which is fine at MVP scale;
+  - seeded history uses synthetic timestamps, so seeded durations are illustrative only.
+
+**Defect found and fixed (AI):**
+- **The bug:** milestone 2 API timestamps were serialised **without `Z`** (for example `"2026-10-10T03:22:00"`), because SQLite returns `DateTime` with `Kind = Unspecified`. Clients would have shifted every time by their own UTC offset. A new reporting test caught an 8-hour shift on this UTC+8 machine.
+- **The fix:** a `ConfigureConventions` UTC value converter for every `DateTime`/`DateTime?`. The stored format is unchanged; EF reports no model changes and no migration was needed.
+- **Regression test:** `UtcTimestampTests` checks the raw claim, activity and report timestamp strings.
+- **Lesson:** the milestone 2 tests compared timestamps only with each other and never checked the serialised format.
+
+**Verification (actually run):**
+- `dotnet build`: 0 warnings, 0 errors.
+- **`dotnet test`: 183 passed, 0 failed** (117 domain, 66 integration; was 171), on 2 consecutive runs. New tests cover:
+  - exposure for SG, MY, TH and ID matching hand-reconciled seed figures;
+  - an independent in-memory decimal reconciliation;
+  - approved amount (not claimed) used for approved unpaid liability; terminal claims excluded; combined = open + approved;
+  - dashboard count consistency (the distribution sums to the total; outstanding = 4 statuses);
+  - manager.north limited to HK and AU (6 claims, HK 154600.00, AU 22650.00);
+  - workload by current assignee (Priya 1/1/1 = 3, Marcus 1 after reassignment, rejected and settled excluded; SG unassigned 2);
+  - access: 401 without a token, 403 for claimant and officer, 403 for an unauthorised market, 400 for an unsupported one, problem+json responses;
+  - no aggregate leakage (no SG, MY, TH or ID values, staff names, internal notes or emails in manager.north's reports);
+  - lifecycle consistency, with an exact snapshot after each of submit, assign, reassign, approve, settle, reject and withdraw;
+  - 0.10 + 0.20 adding to exactly +0.30 in the AU exposure;
+  - HK with all claims withdrawn reporting `"0.00"` HKD with zero counts, and a zero-workload officer still listed;
+  - UTC `Z` timestamps.
+- **Live run** (an isolated instance on port 5199 with a scratch database and throwaway secrets; the author's API and `claims.db` untouched):
+  - **Dashboard (manager.sea):** total 18, outstanding 13, unassigned 4, distribution Submitted 4 / UnderReview 4 / PendingInformation 2 / Approved 3 / Settled 2 / Rejected 2 / Withdrawn 1.
+  - **Exposure:** SG SGD 40770.75 / 58500.00 / 99270.75; ID IDR 28500000.00 / 132000000.00 / 160500000.00; MY MYR 15550.00 / 80000.00 / 95550.00; TH THB 380500.00 / 0.00 / 380500.00.
+  - **Independent reconciliation:** raw TEXT amounts read straight from SQLite and summed with Python `Decimal` **matched all 4 markets** and all status counts.
+  - **Workload (SG):** Priya 3 (1/1/1), Marcus 1, unassigned SG 2. This matched an independent query by current assignee.
+  - **Access:** claimant 403, officer 403, manager.north `?market=SG` 403, `?market=XX` 400, unauthenticated 401; manager.north saw HK and AU only (total 6).
+  - **Lifecycle:**
+
+    | Step | Total | Unassigned | Open (SGD) | Approved unpaid (SGD) | Priya / Marcus |
+    |---|---|---|---|---|---|
+    | Start | 9 | 2 | 40770.75 | 58500.00 | 3 / 1 |
+    | Submit 1000.00 | 10 | 3 | 41770.75 | 58500.00 | 3 / 1 |
+    | Assign to Priya | 10 | 2 | 41770.75 | 58500.00 | 4 / 1 |
+    | Reassign to Marcus | 10 | 2 | 41770.75 | 58500.00 | 3 / 2 |
+    | Approve 900.00 | 10 | 2 | 40770.75 | 59400.00 | 3 / 2 |
+    | Settle | 10 | 2 | 40770.75 | 58500.00 | 3 / 1 |
+
+  The existing authentication and claims workflows (login, submit, assign, approve, settle) worked in the same run.
+
+- **Author's review / changes:** Pending milestone 3 review. No commits made; frontend integration not started.
+
+### 2026-11-27: Milestone 3 refinement — historical performance endpoint and staff-visibility review
+- **Prompt (author, abridged):**
+  > "Approve: dashboard totalClaims/unassignedClaims, exposure counts, exclusion of completed claims from workload, UTC converter fix, existing reporting architecture … The original assessment explicitly requires visibility into team workload and performance. Therefore, I approve a minimal historical performance endpoint … GET /api/reports/performance?market=&from=&to= … Manager-only … ClaimActivities as the authoritative source … Review whether the Manager-only policy leaves a requirement gap; propose the smallest secure solution; do not broaden permissions."
+
+**Author decisions:**
+- Approved: the milestone 3 additions and the UTC fix (recorded as D34).
+- **Approved and implemented: the historical performance endpoint (D35), adopting the AI proposal from the previous entry, with these author requirements:**
+  - attribution to the actual actor;
+  - manager settlements reported explicitly;
+  - a UTC window with `from` inclusive and `to` exclusive, validated;
+  - null durations when there are none;
+  - market restrictions;
+  - no rankings, targets or SLAs;
+  - synthetic seed durations documented;
+  - no migrations or packages.
+
+**AI implementation choices:**
+- **Location:** `ReportingService.PerformanceAsync` plus `GET /api/reports/performance` in `ReportingEndpoints`, Manager policy.
+- **Query:** activities are joined to scoped claims in the database. Counts are grouped by actor, role and action in the database. Decision rows (actor, occurredAt, submittedAt) are filtered in the database, and mean and median days are computed in C#, rounded to 2 decimals.
+- **Attribution:**
+  - officer metrics include only `actorRole = ClaimsOfficer`;
+  - manager settlements go in a separate `managerSettlements[]`;
+  - officers who acted on in-scope claims but are no longer active are still credited.
+- **Dates:** ISO 8601; values without an offset are assumed UTC; `from >= to` or an unparseable value gives a field-level 400.
+- **Response:** ids and full names only. `notes` explains the attribution, the window and that seeded durations are synthetic.
+
+**Staff-visibility review (AI finding, pending the author's decision):**
+- **The gap:** reporting is Manager-only, so officers have no team workload or performance view. They do have their own queue via `/api/claims?assignedTo=me`.
+- **Smallest secure option:** allow `ClaimsOfficer` on `/reports/workload` and `/reports/performance`, scoped to their single home market, and keep `/reports/dashboard` and `/reports/exposure` (financial) Manager-only.
+- Documented in §8.3 as a proposal. **Permissions unchanged.**
+
+**Verification (actually run):**
+- `dotnet build`: 0 warnings, 0 errors. No migration (model unchanged) and no new packages.
+- **`dotnet test`: 190 passed, 0 failed** (117 domain, 73 integration; was 183). The 7 new tests cover:
+  - seed attribution: Priya 2 approvals and 1 settlement; Marcus 1 rejection; no manager settlements;
+  - durations matching an independent calculation from the audit rows;
+  - reassignment from Priya to Marcus, then Marcus approving, crediting Marcus only (Priya 0 with null durations);
+  - a manager settlement appearing as Sarah Koh = 1 and not counted for any officer;
+  - the exclusive `to` boundary;
+  - 4 invalid-window cases returning 400 problem+json;
+  - officers with no actions (HK and AU before 2026) listed with zeros and nulls;
+  - manager.north's history (Olivia 1/1/0, Kelvin 1/0/1) with no other-market leakage;
+  - market 403/400, officer 403, claimant 403, unauthenticated 401.
+- **Live run** (an isolated instance on port 5199 with a scratch database and throwaway secrets; the author's database untouched):
+  - **Seeded history (manager.sea):** Rizky 2/0/1, Farah 1/0/0, Marcus 0/1/0, Priya 2/0/1, Nattapong 0/1/0. Mean and median were 2.38 days for everyone, which **confirms the synthetic seed offsets**.
+  - **Independent reconciliation** of every officer row (counts, mean and median) from raw SQLite audit rows with Python `statistics`: **match**.
+  - **Live lifecycle** (assign Priya → reassign Marcus → Marcus approves → manager settles): Marcus 1 approval, Priya 0 with null durations, managerSettlements Sarah Koh 1.
+  - **Validation and access:** `from >= to` 400, bad date 400, manager.north `?market=SG` 403, officer 403, claimant 403, unauthenticated 401; manager.north saw Olivia Bennett and Kelvin Cheung only.
+- **Frontend:** unchanged.
+
+- **Status:** Milestone 3 is ready for the author's commit. No commits were made, and milestone 4 has not started.
+
+### 2026-11-27: Officer reporting permissions (D36) and Milestone 3 sign-off
+- **Prompt (author, abridged):** "I approve the Milestone 3 implementation and the proposed officer reporting permissions. Allow ClaimsOfficer users to access /api/reports/workload and /api/reports/performance, strictly restricted to their home market. Keep dashboard and exposure Manager-only. Reuse existing authorisation and market-scoping mechanisms … Timebox 5 minutes."
+- **Author decisions:** the Milestone 3 implementation is approved. **The AI's staff-visibility proposal is approved as D36.**
+- **AI implementation:**
+  - workload and performance moved from the `Manager` policy to the existing `Staff` policy; dashboard and exposure keep `Manager`;
+  - `ReportingService.ResolveMarkets` accepts officers only for those two reports;
+  - no new scoping logic: an officer's `MarketAccessScope` already contains only their home market, so the existing §4.5 filter gives 403 for another market and 400 for an unknown one;
+  - no reporting logic was duplicated.
+- **Tests:**
+  - updated the access test to cover all 4 report paths for unauthenticated (401), claimant (403) and other-market manager (403/400) requests;
+  - the performance test now checks officer cross-market 403;
+  - new test `Officers_get_home_market_workload_and_performance_but_no_financial_reports`:
+    - officer.sg gets 403 on dashboard and exposure, even with `?market=SG`;
+    - workload and performance return SG only, with 200 for `?market=SG`, 403 for `?market=MY` and 400 for `?market=XX`;
+    - no other-market names, codes, emails or exposure figures appear;
+    - officer.my sees MY and Farah Aziz only.
+- **Verification (actually run):** `dotnet build` with 0 warnings and 0 errors; **`dotnet test`: 191 passed, 0 failed** (117 domain, 74 integration). Frontend unchanged.
+- **Status:** Milestone 3 is ready for the author's commit. No commits were made, and milestone 4 has not started.

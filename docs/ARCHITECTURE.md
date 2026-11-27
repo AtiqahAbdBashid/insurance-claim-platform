@@ -54,6 +54,9 @@ Scope: 2–3 hour technical assessment prototype
 | D31 | **Paginated claim list** `{ items, page, pageSize, totalCount }`: `pageSize` 1–100 (default 20), newest first. **201 Created + `Location`** for submission. **`assignedTo` = `me` / `unassigned` / officer id**, staff only, applied *within* the caller's access scope | Bounded responses, standard REST semantics, and filters that can only narrow (never widen) scope |
 | D32 | **Outbox persistence delivered in milestone 2; dispatch and Kafka publishing deferred to milestone 5** | Events are captured reliably now; delivery infrastructure is added later without changing domain code |
 | D33 | **`ClaimSubmitted` is the only event on creation.** `ClaimStatusChanged` represents transitions between existing lifecycle states | Creation is not a transition; consumers get one unambiguous creation event |
+| D34 | **Reporting additions approved:**<br>• dashboard `totalClaims` and `unassignedClaims`;<br>• exposure `openClaimCount` and `approvedUnpaidClaimCount`;<br>• completed claims excluded from current workload;<br>• UTC timestamp converter (all API timestamps end in `Z`). | Clearer summaries. Workload stays a pure current snapshot. Unambiguous instants for clients |
+| D35 | **Historical performance endpoint** `GET /reports/performance?market=&from=&to=`, Manager only. Built from `ClaimActivities` and attributed to the **actual actor**. Officer metrics: approvals, rejections, settlements, decisions (approvals + rejections), mean and median days from submission to decision (null when there are none). Manager settlements are listed separately. Window in UTC: `from` inclusive, `to` exclusive. No rankings, targets or SLAs | Meets the assessment's team-performance visibility requirement with exact, auditable attribution |
+| D36 | **Officers may read `/reports/workload` and `/reports/performance`, restricted to their home market.** `/reports/dashboard` and `/reports/exposure` stay Manager-only | Gives officers the team visibility the assessment requires without exposing financial exposure. It reuses the `Staff` policy and the existing `MarketAccessScope` (an officer's scope is just their home market) |
 
 ---
 
@@ -284,7 +287,7 @@ Verified on 2026-11-27 with a throwaway probe: .NET SDK 10.0.404, `Microsoft.Ent
 
 **Notes**
 - Enums are stored as strings (readable, safe to reorder).
-- All timestamps are stored in UTC. The market `TimeZone` is used only for display and date validation.
+- All timestamps are stored in UTC. The market `TimeZone` is used only for display and date validation. Because SQLite has no time-zone type, an EF Core convention marks every `DateTime` as UTC on read, so the API always serialises `…Z` (fixed in milestone 3, §11.1).
 - `CurrencyCode` is snapshotted on the claim so historical claims are unaffected if market config changes.
 - **SQLite and `decimal`:** see §6.3.2. EF Core stores decimals as exact TEXT, and translates LINQ comparisons and aggregates into exact `System.Decimal` functions. Precision isn't enforced by SQLite. On SQL Server or PostgreSQL, `HasPrecision(18,4)` maps to a native `DECIMAL(18,4)` with no code change.
 
@@ -442,13 +445,30 @@ Example claim response, staff view. The claimant view leaves out the staff-only 
 
 Results are ordered by `occurredAt` ascending. A claim outside the caller's scope returns 404 before any activity is read.
 
-### 8.3 Reporting (Manager only; all honour the market filter rules in §4.5)
+### 8.3 Reporting (dashboard and exposure: Manager only; workload and performance: Manager or ClaimsOfficer for their home market (D36); all honour §4.5)
 
 | Method | Route | Returns |
 |---|---|---|
-| GET | `/reports/dashboard?market=` | Outstanding count, status distribution, exposure per market/currency |
-| GET | `/reports/workload?market=` | Per officer: open count by status, oldest open claim age |
-| GET | `/reports/exposure?market=` | Per market/currency: the three exposure figures below |
+| GET | `/reports/dashboard?market=` | **Claims summary:** `generatedAt` (UTC), `markets`, `totalClaims`, `outstandingClaims` (Submitted + UnderReview + PendingInformation + Approved), `unassignedClaims` (Submitted with no officer), `statusDistribution` (all 7 statuses, zeros included; sums to `totalClaims`), `exposure` (as below) |
+| GET | `/reports/workload?market=` | **Current workload snapshot:** per *active* officer in scope (zero-claim officers included), attributed to the **current** assignee: `underReview`, `pendingInformation`, `approvedAwaitingSettlement`, `activeTotal`, `oldestActiveSubmittedAt`, `oldestActiveAgeDays`. Plus `unassigned[]` per market (`count`, oldest). Terminal claims never count |
+| GET | `/reports/exposure?market=` | Per market/currency: the three D24 figures plus `openClaimCount` and `approvedUnpaidClaimCount`, and a `disclaimer`. Markets with no qualifying claims return `"0.00"` in their own currency |
+
+**Implementation (milestone 3):**
+- **Module:** `ClaimsPlatform.Modules.Reporting`, read-only and HTTP-free. Endpoints are in `Api/Endpoints/ReportingEndpoints.cs` (D29).
+- **Queries:** `AsNoTracking` queries grouped by market and status in the database. Decimal sums use EF Core's exact `ef_sum` (§6.3.2). Combining the three exposure figures uses C# `decimal`.
+- **No caching:** results always reflect the latest committed data.
+- **Access:** dashboard and exposure are Manager only. Workload and performance are open to Managers and to ClaimsOfficers for their home market (D36). Claimants get 403.
+
+| GET | `/reports/performance?market=&from=&to=` | **Historical performance (D35):** `officers[]` (every active officer in scope, zeros included) with `approvals`, `rejections`, `settlements`, `decisions`, `meanDaysToDecision`, `medianDaysToDecision` (null if no decisions); `managerSettlements[]` (`manager`, `settlements`); `from`, `to`, `generatedAt`, `notes`. Dates are ISO 8601; values without an offset are treated as UTC; `from` must be before `to` (400 otherwise) |
+
+**Performance semantics:**
+- An action counts if it is an `Approved`, `Rejected` or `Settled` activity on a claim in the caller's markets, with `from` ≤ `occurredAt` < `to`.
+- Officer counts include only actions whose `actorRole` is `ClaimsOfficer`, so manager settlements never inflate officer figures.
+- Days to decision = decision `occurredAt` − claim `submittedAt`, rounded to 2 decimals.
+- Counts are grouped in the database. Durations are computed in C# from the database-filtered decision rows.
+- Only ids and full names are returned: no email or claimant data.
+
+> **Officer access (D36, approved and implemented):** `ClaimsOfficer` users can call `/reports/workload` and `/reports/performance` for their home market only. Any other `?market=` returns 403, and an unknown code returns 400. `/reports/dashboard` and `/reports/exposure` (the financial reports) remain Manager-only. Claimants get 403 on every report.
 
 **Exposure definitions (D24):**
 
@@ -643,6 +663,10 @@ journal/
 | **The duplicate-reference detector identifies the column from SQLite's message text** (§6.1) | Provider-specific | Accepted. Pinned by regression tests |
 | **Login rate limiting is partitioned by client IP** (D27) | Behind a proxy it needs forwarded-header configuration | Accepted. Not needed locally |
 | **Outbox rows are persisted, not published** (D32) | `ProcessedAt` stays NULL until milestone 5 | By design |
+| **Workload is a current snapshot only.** It is based on `Claims.AssignedOfficerId` and holds no history | It can't show who handled a claim in the past | By design. Historical attribution comes from `/reports/performance` (D35) |
+| **Seeded performance durations are synthetic.** The seeder replays fixed time offsets, so every seeded decision takes 2.38 days | Seeded durations demonstrate the calculation only, not real performance | Documented in the response `notes` and the README |
+| **Performance rows show the officer's *current* home market**, while counts come from the claims' markets | An officer who moved markets would show their new market | Accepted for the MVP. The data model has no market-move history |
+| **Defect fixed in milestone 3:** milestone 2 API timestamps were serialised without `Z` (SQLite `Unspecified` kind) | Clients would have shifted times by their UTC offset | Fixed with a UTC value-converter convention. No schema or data change; regression test added |
 
 ---
 
@@ -704,7 +728,7 @@ Checked on 2026-11-27:
 | 0.5 | Frontend UI prototype on mock data, for design approval | ✔ Complete (design approved) |
 | 1 | **Backend foundation:**<br>• `global.json` (D20), solution and modules;<br>• domain model with the lifecycle (§7.2), money rules (§6.3) and reference generation with bounded retry (§6.1);<br>• EF Core + SQLite, initial migration, concurrency token;<br>• JWT auth, roles, `MarketAccessScope`, login hardening (D27);<br>• idempotent fictional seed (D23);<br>• OpenAPI/Swagger, ProblemDetails, health, CORS;<br>• tests | ✔ Implemented. Build and tests pass; awaiting the author's commit |
 | 2 | **Claims workflow API:**<br>• submit, list (filters, search, paging), detail;<br>• activities (§8.2 DTO, server-side redaction);<br>• assign/reassign, request-information, respond, approve, reject, settle, withdraw;<br>• officers list;<br>• `version` checks, market filters (§4.5);<br>• **transactional outbox persistence of the four §9 events**;<br>• tests | ✔ Implemented. 167 tests pass; live lifecycle, rejection, access-control and concurrency checks passed; awaiting review |
-| 3 | **Reporting module** (new `ClaimsPlatform.Modules.Reporting` project): dashboard, workload, exposure (D24) with market filters; tests | Figures match the seed data exactly and respect the market filter |
+| 3 | **Reporting module** (`ClaimsPlatform.Modules.Reporting`): dashboard (claims summary), exposure (D24), workload, **historical performance (D35)**, all with market filters; tests | ✔ Implemented. 190 tests pass; live figures and attribution reconciled independently; ready to commit |
 | 4 | **Frontend integration:** connect the approved Angular UI to the API following §8.4 (auth interceptor, guards, real data) | The claimant → officer → manager flow works in the browser |
 | 5 | **Event publishing:** `OutboxDispatcher` (`BackgroundService`), `IIntegrationEventPublisher` with a logging publisher, retry and `Attempts` handling. The Kafka adapter remains a stretch goal. Outbox *persistence* was delivered in milestone 2. Final README | Persisted events are marked `ProcessedAt` after publishing and appear in the log |
 | Stretch | Kafka publisher + docker-compose broker, per-market approval limits, idempotency keys | n/a |

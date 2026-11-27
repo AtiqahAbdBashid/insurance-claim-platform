@@ -3,6 +3,7 @@ using ClaimsPlatform.Api.Endpoints;
 using ClaimsPlatform.Api.Infrastructure;
 using ClaimsPlatform.Infrastructure;
 using ClaimsPlatform.Modules.Claims;
+using ClaimsPlatform.Modules.Reporting;
 using ClaimsPlatform.Modules.Identity;
 using ClaimsPlatform.Modules.Identity.Endpoints;
 using ClaimsPlatform.SharedKernel;
@@ -13,6 +14,7 @@ builder.Services.AddSharedKernel(builder.Configuration);
 builder.Services.AddInfrastructure(builder.Configuration);
 builder.Services.AddIdentityModule(builder.Configuration); // validates Jwt options: fails fast without a signing key
 builder.Services.AddClaimsModule();
+builder.Services.AddReportingModule();
 
 builder.Services.AddProblemDetails(o => o.CustomizeProblemDetails = ctx =>
     ctx.ProblemDetails.Extensions["traceId"] = ctx.HttpContext.TraceIdentifier);
@@ -53,6 +55,7 @@ var api = app.MapGroup("/api");
 api.MapIdentityEndpoints();
 api.MapReferenceEndpoints();
 api.MapClaimsEndpoints();
+api.MapReportingEndpoints();
 
 app.Run();
 

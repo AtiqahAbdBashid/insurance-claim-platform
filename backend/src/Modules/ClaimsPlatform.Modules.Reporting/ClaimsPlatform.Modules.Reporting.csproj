@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" Version="10.0.15" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\ClaimsPlatform.SharedKernel\ClaimsPlatform.SharedKernel.csproj" />
+    <!-- Read-only use of the Claims module's entity types for queries; no reference in the other direction. -->
+    <ProjectReference Include="..\ClaimsPlatform.Modules.Claims\ClaimsPlatform.Modules.Claims.csproj" />
+  </ItemGroup>
+</Project>

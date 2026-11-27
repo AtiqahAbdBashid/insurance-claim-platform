@@ -2,7 +2,7 @@
 
 A prototype claims platform for claimants, claims officers and managers across six configurable demo APAC markets (SG, MY, HK, AU, TH, ID). Built as a modular monolith.
 
-> Status: **Milestone 2 (claims APIs and workflows) implemented, awaiting review.** The backend provides authentication, the complete claim lifecycle API with audit trail, and transactional outbox persistence. Reporting (milestone 3) and event publishing (milestone 5) come later, following [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) §14. The Angular app in `frontend/` is still the approved UI prototype, running on mock data.
+> Status: **Milestone 3 (reporting) implemented, awaiting review.** The backend provides authentication, the complete claim lifecycle API with audit trail, transactional outbox persistence, and manager reporting (claims summary, indicative exposure, workload). Frontend integration (milestone 4) and event publishing (milestone 5) come later, following [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) §14. The Angular app in `frontend/` is still the approved UI prototype, running on mock data.
 
 ## Repository layout
 
@@ -82,10 +82,16 @@ dotnet ef database update --project backend/src/ClaimsPlatform.Infrastructure --
 | `POST /claims/{id}/respond`, `/withdraw` | Claimant (owner) |
 | `POST /claims/{id}/settle` | ClaimsOfficer (assignee) or Manager |
 | `GET /users/officers` | Manager |
+| `GET /reports/dashboard`, `/reports/exposure` (`?market=`) | Manager (authorised markets only) |
+| `GET /reports/workload`, `/reports/performance` (`?market=`; performance also takes `?from=&to=`) | Manager (authorised markets), ClaimsOfficer (home market only) |
 
 Commands require the claim's current `version`. A stale version returns `409`. Amounts are decimal strings, for example `"3200.50"`.
 
 Lists are paginated (`page`, `pageSize` 1–100, default 20) and return `{ items, page, pageSize, totalCount }`. Every successful command records its audit entries and transactional-outbox events in the same database transaction. The events are stored only: publishing comes in milestone 5.
+
+**Reporting:** exposure figures are *indicative*: they're based on claimed and approved amounts, and are not an actuarial reserve or a confirmed financial obligation. They are always reported per market and currency, never combined, with no currency conversion.
+
+**Performance:** `/reports/performance` counts approvals, rejections and settlements from the audit trail, credited to whoever actually performed each action. Settlements by managers are listed separately. The window is UTC, with `from` inclusive and `to` exclusive. **Seeded durations are synthetic demonstration data**: every seeded decision takes 2.38 days.
 
 **Known MVP limitations:** these are listed in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) §11.1. In short, same-timestamp activity ordering, ASCII-only case-insensitive name search, IP-based login rate limiting, and outbox events that are persisted but not yet published.
 

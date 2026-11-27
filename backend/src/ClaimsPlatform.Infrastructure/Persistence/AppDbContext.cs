@@ -6,6 +6,7 @@ using ClaimsPlatform.Modules.Identity.Persistence;
 using ClaimsPlatform.SharedKernel.Markets;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Design;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 
 namespace ClaimsPlatform.Infrastructure.Persistence;
 
@@ -74,6 +75,18 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
         OutboxMessages.AddRange(outbox);
         return (claims, outbox);
     }
+
+    /// <summary>
+    /// All timestamps are UTC (§6 notes). SQLite has no time-zone type and returns DateTime with Kind=Unspecified, which
+    /// would serialise without "Z" and be read as local time by clients. Every DateTime / DateTime? is therefore marked
+    /// UTC on read and normalised to UTC on write. The stored TEXT format is unchanged.
+    /// </summary>
+    protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder) =>
+        configurationBuilder.Properties<DateTime>().HaveConversion<UtcDateTimeConverter>();
+
+    private sealed class UtcDateTimeConverter() : ValueConverter<DateTime, DateTime>(
+        v => v.Kind == DateTimeKind.Utc ? v : v.Kind == DateTimeKind.Local ? v.ToUniversalTime() : DateTime.SpecifyKind(v, DateTimeKind.Utc),
+        v => DateTime.SpecifyKind(v, DateTimeKind.Utc));
 
     protected override void OnModelCreating(ModelBuilder b)
     {
