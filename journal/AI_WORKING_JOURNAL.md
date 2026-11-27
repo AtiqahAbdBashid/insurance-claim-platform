@@ -198,3 +198,50 @@ Only decisions approved by the author are recorded here.
   - updated ARCHITECTURE.md: D6, D7, D12–D14 confirmed, D21 and D23 amended, D24–D26 added, §4.2, §6.3.1, §6.3.2, §7.1, §7.2, §8.0, §8.3, §11, §12, §13, §14;
   - updated README.md, CLAUDE.md and this journal.
 - **Author's review / changes:** Decisions 1–12 above are the author's. Milestone 0 is considered complete once these documentation updates are reviewed. Milestone 1 starts only on the author's instruction. All changes are uncommitted, pending the author's own commit.
+
+### 2026-11-27: Milestone 0.5 — temporary frontend UI prototype for design approval
+- **Context:** Before starting backend Milestone 1, the author asked to preview and approve the UI/UX design of the claimant and staff portals.
+- **Important:** this is a **temporary, throwaway UI prototype for design approval only. It is not the final frontend implementation.**
+  - It has no real authentication, no API calls, no database and no business logic.
+  - Actions such as submit, approve, reject, settle and assign only show a "Prototype" message.
+  - The real frontend will be built in milestone 4 against the real API, and may reuse or replace parts of this prototype once the design is approved.
+
+**Author decisions (from the request):**
+- Add milestone 0.5 before milestone 1.
+- One Angular app containing both the claimant and staff portals.
+- A professional, minimalist enterprise look, responsive on desktop and mobile, with no Chubb branding or proprietary assets.
+- Fresh fictional mock data consistent with ARCHITECTURE.md, kept separate from the UI components.
+- A demo switch between claimant, officer and manager views.
+- A project-local, version-pinned Angular CLI.
+- Timeboxed to 15–20 minutes.
+- No approved architectural decisions changed.
+
+**Effect on D26:** the Angular CLI is now installed during milestone 0.5 instead of milestone 4, at the author's explicit request. The decision itself still holds: the CLI is project-local, pinned, and not installed globally.
+
+**AI implementation choices (for the author's review):**
+- **Versions:** Angular 22.3.0, with `@angular/cli` 22.3.0 pinned as a devDependency. Every dependency in `package.json` is pinned exactly, and `.npmrc` sets `save-exact=true`. Generated with `npx @angular/cli@22.3.0 new`, using `--skip-tests`, `--ssr=false` and SCSS.
+- **Styling:** no UI component library. A small custom design system lives in `src/styles.scss`: an original neutral navy and teal palette, system fonts, no external fonts or assets, and a "CP" text mark.
+- **Structure:**
+  - `core/models.ts`: view models that mirror §8 of ARCHITECTURE.md;
+  - `core/mock/`: the fictional data and a read-only `MockDataService`;
+  - `core/demo-session.service.ts`: the persona switcher, which is **not** authentication;
+  - `shared/`: amount pipe, status badge, timeline, market filter, icons, toast;
+  - `layout/shell.ts`;
+  - `features/claimant/*` and `features/staff/*`, lazy-loaded by route.
+- **The prototype reflects approved decisions:**
+  - amounts are decimal strings, formatted without converting them to JavaScript numbers (§6.3);
+  - exposure is shown per market and currency with the D24 names and the "not a reserve" footnote;
+  - claimant views hide Internal activities and staff names (D21);
+  - claimants and staff see only claims in their own scope, and a "not found" page mimics the 404 rule;
+  - market filters are limited to the caller's authorised markets;
+  - separate fields for the claimant-facing explanation and internal notes;
+  - text-only information responses, with no upload controls (D18);
+  - exposure figures in the mock data are pre-computed. There is no money arithmetic in the client.
+- **Verification (actually run):**
+  - `npx ng build` succeeded with no warnings (initial bundle 291.89 kB raw, 78.71 kB transferred);
+  - `ng serve` is running at http://127.0.0.1:4200/;
+  - routes `/`, `/login`, `/claimant`, `/staff/queue` and `/staff/claims/c01` returned HTTP 200.
+
+  The visual design has not yet been reviewed in a browser. That's the author's review step.
+
+- **Author's review / changes:** Pending design review and approval. No commits made.
