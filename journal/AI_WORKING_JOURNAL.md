@@ -456,3 +456,24 @@ Only decisions approved by the author are recorded here.
 - **Repository:** frontend unchanged; `claims.db` is git-ignored; no database, `bin`/`obj`, `node_modules` or `dist` files are tracked or waiting to be committed.
 
 - **Author's review / changes:** Milestone 1 assessed as ready to commit, pending the author's own commit. No commits made, and milestone 2 not started.
+
+### 2026-11-27: Milestone 1 sign-off — authentication verified manually and automatically
+- **Root cause and resolution:** see the previous entry.
+  - **Cause:** the demo password was 10 characters, below the 12-character minimum, so the seeder created no users and every login returned 401 by design.
+  - **Fix:** the author set a valid password, rotated the JWT signing key (part of the old key had been exposed by an AI redaction error), and restarted the API.
+  - **Code:** the login logic was unchanged. Only the seeder warning text and the README were changed.
+- **Author's manual verification:** the author signed in through Swagger (`POST /api/auth/login`) after rotating the key and setting the password. Reported as successful.
+- **AI re-check (actually run, no secrets printed):**
+
+  | Account | Login | `/me` | Role | Markets |
+  |---|---|---|---|---|
+  | `claimant.sg` | 200 | 200 | Claimant | SG |
+  | `officer.sg` | 200 | 200 | ClaimsOfficer | SG |
+  | `manager.sea` | 200 | 200 | Manager | SG, ID, MY, TH |
+
+  The wrong-password control returned 401.
+- **Commit readiness:**
+  - 59 files are staged by the author;
+  - the staged set contains no `*.db`, `bin`/`obj`, `node_modules`, `dist`, user-secrets file or secret values;
+  - last full run: build clean, **144/144 tests passing**.
+- **Status:** Milestone 1 complete and ready for the author's commit. No commits were made by the AI, and milestone 2 has not started.
