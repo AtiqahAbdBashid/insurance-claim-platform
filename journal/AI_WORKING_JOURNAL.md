@@ -1,9 +1,115 @@
 # AI Working Journal
 
-A log of significant architectural and implementation decisions made while building this project with AI assistance.
-Only decisions approved by the author are recorded here.
+A chronological record of how this project was built with AI assistance: the prompts the author submitted, the AI's proposals and implementation choices, the author's decisions (including where the author challenged or overrode a recommendation), bugs found, and verification results.
 
-## Entry template
+**What this journal contains.** Not only approved decisions: it also records proposals, pending items and recommendations that were later changed or rejected. Each entry marks which is which, and "Later update" notes point to where a pending item was decided. Historical text is preserved as written at the time; corrections are added as notes rather than rewrites.
+
+## Contents
+
+1. [AI-assisted workflow](#ai-assisted-workflow)
+2. [Executive summary](#executive-summary)
+3. [Verification evidence key](#verification-evidence-key)
+4. [Milestones and commits](#milestones-and-commits)
+5. [Conventions](#conventions)
+6. [Entries](#entries)
+   - [2026-11-27: Return the project to the architecture and planning phase](#2026-11-27-return-the-project-to-the-architecture-and-planning-phase)
+   - [2026-11-27: MVP schema scope and development guardrails](#2026-11-27-mvp-schema-scope-and-development-guardrails)
+   - [2026-11-27: Visibility, money, secrets, seed data and prerequisites](#2026-11-27-visibility-money-secrets-seed-data-and-prerequisites)
+   - [2026-11-27: Milestone 0 sign-off — remaining architectural decisions confirmed](#2026-11-27-milestone-0-sign-off--remaining-architectural-decisions-confirmed)
+   - [2026-11-27: Milestone 0.5 — temporary frontend UI prototype for design approval](#2026-11-27-milestone-05--temporary-frontend-ui-prototype-for-design-approval)
+   - [2026-11-27: Milestone 1 — backend foundation](#2026-11-27-milestone-1--backend-foundation)
+   - [2026-11-27: Milestone 1 review — approvals and required improvements](#2026-11-27-milestone-1-review--approvals-and-required-improvements)
+   - [2026-11-27: Local demo login returned 401 — investigation and resolution](#2026-11-27-local-demo-login-returned-401--investigation-and-resolution)
+   - [2026-11-27: Milestone 1 sign-off — authentication verified manually and automatically](#2026-11-27-milestone-1-sign-off--authentication-verified-manually-and-automatically)
+   - [2026-11-27: Milestone 2 — claims APIs, business workflows and transactional outbox](#2026-11-27-milestone-2--claims-apis-business-workflows-and-transactional-outbox)
+   - [2026-11-27: Milestone 2 review — approvals, final verification and sign-off](#2026-11-27-milestone-2-review--approvals-final-verification-and-sign-off)
+   - [2026-11-27: Milestone 3 — reporting, analytics and backend verification](#2026-11-27-milestone-3--reporting-analytics-and-backend-verification)
+   - [2026-11-27: Milestone 3 refinement — historical performance endpoint and staff-visibility review](#2026-11-27-milestone-3-refinement--historical-performance-endpoint-and-staff-visibility-review)
+   - [2026-11-27: Officer reporting permissions (D36) and Milestone 3 sign-off](#2026-11-27-officer-reporting-permissions-d36-and-milestone-3-sign-off)
+   - [2026-11-27: Milestone 4 — frontend and backend integration](#2026-11-27-milestone-4--frontend-and-backend-integration)
+   - [2026-11-27: Milestone 4 — manual browser acceptance (performed by the author)](#2026-11-27-milestone-4--manual-browser-acceptance-performed-by-the-author)
+   - [2026-11-27: Retrospective addendum — prompts made before this journal existed](#2026-11-27-retrospective-addendum--prompts-made-before-this-journal-existed)
+   - [2026-11-27: Milestone 5 — asynchronous event publishing, final verification and submission readiness](#2026-11-27-milestone-5--asynchronous-event-publishing-final-verification-and-submission-readiness)
+   - [2026-11-27: Final submission-readiness review and author's final approval](#2026-11-27-final-submission-readiness-review-and-authors-final-approval)
+
+## AI-assisted workflow
+
+| Participant | Role |
+|---|---|
+| **Author** | Directed the development process; wrote and submitted every prompt; reviewed recommendations; approved, changed or rejected decisions; performed the manual acceptance testing; made and managed every milestone commit (`920dff9` onwards) |
+| **ChatGPT** | Per the author: assisted with architectural planning, requirements analysis, technical discussions, prompt development, and reviewing Claude Code's implementation reports. Those sessions took place outside this repository and are not recorded here; Claude Code cannot verify their content |
+| **Claude Code** | Worked in the repository: drafted the architecture proposals in `docs/ARCHITECTURE.md` in response to the author's prompts; inspected the repository; implemented, debugged and tested the code; ran builds and HTTP verification; wrote the documentation and this journal. Created exactly one commit: the pre-reset snapshot `1436dd4` and its tag `backend-prototype-snapshot`, **at the author's explicit authorisation** (local only, never pushed). It made no other commits |
+
+**Notes:**
+- Prompts are labelled **"Author-submitted prompt (abridged)"**: the author submitted them, and they are abridged quotations, not full transcripts. The author confirms that ChatGPT assisted with prompt development in general, but which individual prompts were prepared with its help is not recorded. So no individual prompt is labelled as ChatGPT-assisted.
+- Recommendations attributed to Claude Code were generated by Claude Code. Where an entry gives reasoning the author didn't state, it is marked as Claude Code's summary or interpretation.
+
+## Executive summary
+
+**Most significant architectural decisions** (details in [docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md) §2):
+- **Modular monolith** (Identity, Claims, Reporting + SharedKernel), with HTTP-free domain modules (D1, D7, D29).
+- **Lifecycle enforced inside the `Claim` aggregate**, with optimistic concurrency via `version` (D7).
+- **Server-side role and market scoping**: 404 outside scope; officers limited to their home market (D5, D36).
+- **Money:** `decimal`, decimal strings on the wire, exact EF Core aggregation, never combined across currencies (D10, D11, D24).
+- **Append-only audit trail and transactional outbox**, with optional Kafka publishing at at-least-once delivery (D8, D9, D32, D38).
+- **Backend contract authoritative** over the UI prototype (D28).
+
+**AI recommendations challenged or overridden by the author:**
+- Frontend-only restructuring → overridden; the project returned to the architecture phase.
+- A mock backend and fixture export → rejected.
+- One SG claimant → two, to demonstrate claimant isolation.
+- IDR at 0 decimals → kept at 2 (ISO 4217).
+- A global Angular CLI → project-local and pinned.
+- `DECIMAL(18,4)` approved **only after verification**.
+- Login timing/enumeration and message-based collision detection listed as limitations → the author required fixes.
+- Manager-only reporting → officer team visibility added (D36).
+- A logging publisher as the default → explicitly disallowed.
+
+**Engineering improvements that resulted:**
+- **Verification corrected Claude Code's own documentation.** An empirical check showed EF Core SQLite aggregates decimals exactly, contrary to Claude Code's earlier claim in ARCHITECTURE.md.
+- **Defects caught by tests and fixed:**
+  - timestamps serialised without `Z` (milestone 3);
+  - a DI registration that would have stopped the API starting with default config (milestone 5);
+  - login-timing enumeration, rate limiting and the collision classifier (milestone 1 review).
+- **A security incident handled openly:** part of a local signing key was exposed in the conversation by a redaction error. It was disclosed and the key rotated; see "Local demo login returned 401".
+
+**Current state:** a working MVP for local demonstration. It is **not production-ready**. The accepted limitations and production recommendations are in [docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md) §11.1 and §15, and in [README.md](../README.md).
+
+## Verification evidence key
+
+The entries keep these kinds of evidence separate:
+
+| Kind | Meaning |
+|---|---|
+| **Automated tests (run by Claude Code)** | `dotnet test` results actually run in the session (final: 201 passing) |
+| **HTTP verification (run by Claude Code)** | Real HTTP requests against an isolated API instance with a scratch database |
+| **Manual browser verification (reported by the author)** | Recorded as the author reported it. Claude Code had no browser automation and did not observe it |
+| **Not verified** | Delivery to a real Kafka broker, a real consumer, and broker recovery. No broker was available |
+| **Accepted MVP limitations** | Listed in the final approval entry and in ARCHITECTURE §11.1 |
+
+## Milestones and commits
+
+From the actual Git history (`git log`). Commit messages are reproduced exactly as committed, including cosmetic imperfections. Development durations are not recorded.
+
+| Commit | Message | What it contains |
+|---|---|---|
+| `1436dd4` (tag `backend-prototype-snapshot`) | Snapshot: backend prototype before returning to planning phase | The earlier prototype, preserved before removal (not a milestone). **Created by Claude Code at the author's authorisation**; every later commit was made by the author |
+| `920dff9` | Initial commit | **Milestone 0:** architecture, CLAUDE.md, journal; prototype removed |
+| `c0e85bc` | feat: implement Angular UI prototype for claimant and staff portals | **Milestone 0.5:** UI prototype for design approval |
+| `30c355d` | feat: implement backend foundation, authentication and persistence | **Milestone 1** (including review fixes) |
+| `715d7de` | feat: implement claims workflows, audit trail and transactional outbox | Journal only: the "Milestone 1 sign-off" entry |
+| `f9c8b78` | feat: implement claims workflows, audit trail and transactional outbox# | **Milestone 2** (code, tests, docs) |
+| `4725827` | feat: implement claims reporting, workload and performance analytics | **Milestone 3** (including performance and D36) |
+| `e87fa8d` | feat: integrate Angular portals with claims platform APIs | **Milestone 4** |
+| `02d96bc` | feat: implement Kafka outbox publishing and finalise submission documentation | **Milestone 5** and the final review |
+
+## Conventions
+
+- Entries are in chronological order, newest last. All are dated 2026-11-27, the single working session.
+- "D-numbers" refer to the decision log in [docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md) §2.
+- "Later update" blockquotes were added at the final editorial review to cross-reference decisions made after an entry was written. The original wording above them is unchanged.
+
+### Entry template
 
 ```
 ### YYYY-MM-DD: <Decision title>
@@ -16,8 +122,6 @@ Only decisions approved by the author are recorded here.
 ```
 
 ## Entries
-
-<!-- Add entries below, newest last. -->
 
 ### 2026-11-27: Return the project to the architecture and planning phase
 - **Context:** The repository held a partially implemented backend that wasn't usable as a base:
@@ -34,11 +138,11 @@ Only decisions approved by the author are recorded here.
   - `docs/ARCHITECTURE.md` remains the source of truth.
   - No mock backend or frontend functionality is implemented at this stage.
   - No fixtures were exported from the old database. Fresh fictional seed data will be created during the backend implementation phase.
-- **Reasoning:**
+- **Reasoning** (first bullet as stated by the author; the others are Claude Code's rationale):
   - The assessment prioritises backend development, and the author wants a structured, incremental implementation process.
   - Starting from the approved architecture avoids carrying forward code and a schema that diverge from the design.
   - The snapshot keeps the earlier work recoverable for reference.
-- **AI contribution:** Inspected the project and identified the missing source, build artefacts and schema drift. Proposed the snapshot-then-remove approach. Carried out the approved snapshot and removals, and updated README and ARCHITECTURE status sections.
+- **Claude Code contribution:** Inspected the project and identified the missing source, build artefacts and schema drift. Proposed the snapshot-then-remove approach. Carried out the approved snapshot and removals, and updated README and ARCHITECTURE status sections.
 - **Author's review / changes:** Rejected the proposed mock backend and fixture export. Required that nothing sensitive is committed, that nothing is pushed, and that the final changes are left uncommitted for the author's own review.
 
 ### 2026-11-27: MVP schema scope and development guardrails
@@ -66,16 +170,17 @@ Only decisions approved by the author are recorded here.
      - build and test every milestone, and never claim unexecuted tests passed;
      - keep the journal genuine;
      - no automatic commits.
-- **Reasoning:**
+- **Reasoning** (Claude Code's summary; the author did not give a reason for each item):
   - Items 1–4 keep the MVP schema minimal and focused on the assessment requirements, without adding tables that the business rules don't need.
   - Item 5 keeps the reliable-event and audit-visibility guarantees from the approved architecture.
   - Item 6 avoids building on .NET 11, which is also installed, instead of the approved .NET 10 LTS.
   - Item 7 sets explicit guardrails for AI-assisted work.
-- **AI contribution:** Reported the schema inconsistencies and pointed out the need for an SDK pin. Updated ARCHITECTURE.md (D15–D20, §6.1, §6.2, §7, §8.2, §10, §11, §13, §14) and drafted CLAUDE.md. The following details are AI proposals that the author hasn't separately confirmed:
+- **Claude Code contribution:** Reported the schema inconsistencies and pointed out the need for an SDK pin. Updated ARCHITECTURE.md (D15–D20, §6.1, §6.2, §7, §8.2, §10, §11, §13, §14) and drafted CLAUDE.md. The following details are Claude Code proposals that the author hasn't separately confirmed:
   - the claim reference format and the retry-on-collision rule (§6.1);
   - the activity action and visibility table (§6.2);
   - `rollForward: latestPatch` in `global.json`.
 - **Author's review / changes:** Made decisions 1–7 above. ARCHITECTURE.md and CLAUDE.md changes are awaiting the author's review before commit.
+> **Later update (editorial cross-reference, added at final review):** the three Claude Code proposals listed above were later decided by the author in the next entry: the claim reference format (item 1, approved), the visibility table (item 2, replaced by the author's D21 rules), and `rollForward: latestPatch` (item 3, approved). Committed in `920dff9`.
 
 ### 2026-11-27: Visibility, money, secrets, seed data and prerequisites
 - **Context:** The previous consistency review left several items open:
@@ -108,7 +213,7 @@ Only decisions approved by the author are recorded here.
 8. **Seed data:** add a second Singapore claims officer. Include fictional claims with varied statuses, assignments and liability amounts (D23).
 9. **Prerequisites:** check the installed versions and recommend install commands. Install nothing without approval.
 
-**AI recommendations (included in ARCHITECTURE.md, not separately confirmed by the author):**
+**Claude Code recommendations (included in ARCHITECTURE.md, not separately confirmed by the author):**
 - **Database precision `DECIMAL(18,4)`** instead of (18,2), so a market whose currency has up to 4 decimals can be added without a schema change (§6.3).
 - **Strict amount-string format** (`^\d{1,14}(\.\d{1,4})?$`, invariant culture), with responses formatted to exactly `CurrencyDecimals`.
 - **Retries exhausted → 500 ProblemDetails** after 3 attempts in total.
@@ -129,11 +234,11 @@ Only decisions approved by the author are recorded here.
 - **Frontend tooling:** Node v24.21.0, npm 11.19.0. The Angular CLI is not installed; the current version is 22.3.0, which supports Node `^24.15.0`.
 - **Other:** Git 2.39.3. Docker is not installed and not needed for the MVP.
 
-- **AI contribution:** Ran the version checks. Updated ARCHITECTURE.md (D10, D11, D18, D20–D23, §4.5, §6–§9, §11–§14), README.md and CLAUDE.md. Prepared the confirmation table for item 7.
-- **Author's review / changes:** **Reviewed and confirmed on 2026-11-27, with modifications.** See the next entry. All AI recommendations above were approved, except where that entry records a challenge or change.
+- **Claude Code contribution:** Ran the version checks. Updated ARCHITECTURE.md (D10, D11, D18, D20–D23, §4.5, §6–§9, §11–§14), README.md and CLAUDE.md. Prepared the confirmation table for item 7.
+- **Author's review / changes:** **Reviewed and confirmed on 2026-11-27, with modifications.** See the next entry. All Claude Code recommendations above were approved, except where that entry records a challenge or change.
 
 ### 2026-11-27: Milestone 0 sign-off — remaining architectural decisions confirmed
-- **Context:** Final review of the earlier decisions still awaiting confirmation (D6, D7, D12–D14, the HTTP error rules, the claim lifecycle) and of the AI recommendations in the previous entry.
+- **Context:** Final review of the earlier decisions still awaiting confirmation (D6, D7, D12–D14, the HTTP error rules, the claim lifecycle) and of Claude Code's recommendations in the previous entry.
 
 **Author decisions:**
 1. **Approved:**
@@ -166,18 +271,18 @@ Only decisions approved by the author are recorded here.
 11. **A standalone internal-notes endpoint is deferred.** Notes captured during approve and reject are sufficient for the MVP.
 12. **Angular CLI installation is deferred** until frontend implementation, and will then be project-local and version-pinned rather than global (D26).
 
-**AI recommendations challenged or changed by the author:**
+**Claude Code recommendations challenged or changed by the author:**
 
-| AI recommendation | Author's change | Reason |
+| Claude Code recommendation | Author's change | Reason |
 |---|---|---|
 | One claimant per market (6 claimants) | Two claimants in SG | Also demonstrates claimant-to-claimant data isolation, not just workload comparison |
 | Possibly change IDR to 0 decimals so the demo exercises a different precision | Keep IDR at 2 (ISO 4217); test other precisions in isolated unit tests | Follow the standard and don't add production scope for demonstration only |
 | A possible standalone internal-notes endpoint | Deferred | Notes at approve and reject are enough for the MVP |
-| Install the Angular CLI globally (`npm install -g @angular/cli@22`) | Deferred, then project-local and pinned | Reproducibility; no machine-wide installs |
+| Install the Angular CLI globally (`npm install -g @angular/cli@22`) | Deferred, then project-local and pinned | Reproducibility; no machine-wide installs *(Claude Code's interpretation; the author stated the preference only)* |
 | `DECIMAL(18,4)`, with aggregation said to require in-memory summing because "SQLite can't SUM/ORDER BY decimals" | Approved only after verification | The author asked for actual behaviour to be verified rather than assumed |
-| Two exposure totals | A third, combined indicative total, plus explicit exclusions and a labelling rule | Clearer for managers, and avoids implying a reserve or confirmed obligation |
+| Two exposure totals | A third, combined indicative total, plus explicit exclusions and a labelling rule | Avoid describing claimed exposure as a reserve or confirmed obligation (author); clearer for managers *(Claude Code's interpretation)* |
 
-**Verification result (AI-run, 2026-11-27):**
+**Verification result (run by Claude Code, 2026-11-27):**
 - **Setup:** a throwaway console probe outside the repository, using .NET SDK 10.0.404 and EF Core SQLite 10.0.15, restored from the local NuGet cache only. No packages were downloaded, and nothing was added to the project.
 - **Storage:**
   - `HasPrecision(18,4)` generates a plain `TEXT` column, and precision isn't enforced. `1.23456789` was stored unchanged.
@@ -187,13 +292,13 @@ Only decisions approved by the author are recorded here.
   - `Sum` and `Max` translate to `ef_sum` and `ef_max`, which EF registers and computes in `System.Decimal`;
   - `0.1 + 0.2 = 0.3` exactly.
 - **Raw SQL:** SQLite's native `SUM` over the same column returns a `real`: `0.1 + 0.2 = 0.30000000000000004`.
-- **This corrected an earlier AI statement** in ARCHITECTURE.md, which said decimal aggregation must happen in memory.
+- **This corrected an earlier Claude Code statement** in ARCHITECTURE.md, which said decimal aggregation must happen in memory.
 - **Rules adopted in §6.3.2:**
   - money is aggregated only through EF Core LINQ, never raw SQL;
   - scale is enforced by validation and domain invariants;
   - an integration test pins exact `ef_sum` behaviour.
 
-- **AI contribution:**
+- **Claude Code contribution:**
   - ran the verification probe;
   - updated ARCHITECTURE.md: D6, D7, D12–D14 confirmed, D21 and D23 amended, D24–D26 added, §4.2, §6.3.1, §6.3.2, §7.1, §7.2, §8.0, §8.3, §11, §12, §13, §14;
   - updated README.md, CLAUDE.md and this journal.
@@ -218,7 +323,7 @@ Only decisions approved by the author are recorded here.
 
 **Effect on D26:** the Angular CLI is now installed during milestone 0.5 instead of milestone 4, at the author's explicit request. The decision itself still holds: the CLI is project-local, pinned, and not installed globally.
 
-**AI implementation choices (for the author's review):**
+**Claude Code implementation choices (for the author's review):**
 - **Versions:** Angular 22.3.0, with `@angular/cli` 22.3.0 pinned as a devDependency. Every dependency in `package.json` is pinned exactly, and `.npmrc` sets `save-exact=true`. Generated with `npx @angular/cli@22.3.0 new`, using `--skip-tests`, `--ssr=false` and SCSS.
 - **Styling:** no UI component library. A small custom design system lives in `src/styles.scss`: an original neutral navy and teal palette, system fonts, no external fonts or assets, and a "CP" text mark.
 - **Structure:**
@@ -245,9 +350,10 @@ Only decisions approved by the author are recorded here.
   The visual design has not yet been reviewed in a browser. That's the author's review step.
 
 - **Author's review / changes:** Pending design review and approval. No commits made.
+> **Later update (editorial cross-reference, added at final review):** the author approved the design ("Design approved") before milestone 1, and the milestone 1 prompt states that milestones 0 and 0.5 were completed and committed. The prototype is in commit `c0e85bc`. It was later replaced by the real integration in milestone 4.
 
 ### 2026-11-27: Milestone 1 — backend foundation
-- **Prompt (author, abridged):**
+- **Author-submitted prompt (abridged):**
   > "Act as a Senior ASP.NET Core Software Engineer … You are now authorised to begin Milestone 1: Backend Foundation."
 
   It had eight sections:
@@ -267,7 +373,7 @@ Only decisions approved by the author are recorded here.
 
 **Author's approved decisions applied:** D1–D26, the milestone scope above, and the D25 testing approach (test-only 0- and 3-decimal markets).
 
-**AI implementation choices (for review):**
+**Claude Code implementation choices (for review):**
 - **Projects:**
   - `backend/src/` contains `ClaimsPlatform.Api` (host), `SharedKernel`, `Infrastructure`, `Modules/Identity` and `Modules/Claims`;
   - `tests/` contains `ClaimsPlatform.Claims.Tests` (domain) and `ClaimsPlatform.Api.Tests` (integration);
@@ -280,7 +386,7 @@ Only decisions approved by the author are recorded here.
 - **Domain:**
   - assign and reassign are a single `Claim.AssignTo` method, matching the single `/assign` endpoint in §8.2;
   - besides the state checks (409), the aggregate also enforces ownership (withdraw and respond), assignee rules (decide, request-info, settle), "only a manager reassigns", and "officer market must match the claim". These raise `DomainForbiddenException` (403) or `DomainValidationException` (400);
-  - `Approve` takes the `MarketDefinition` to get the currency precision. I briefly added a `Claims.CurrencyDecimals` column, then removed it because it isn't in the approved §6 schema.
+  - `Approve` takes the `MarketDefinition` to get the currency precision. Claude Code briefly added a `Claims.CurrencyDecimals` column, then removed it because it isn't in the approved §6 schema.
 - **Persistence:**
   - `Claims.Version` is an EF concurrency token, incremented by every mutation. A test confirms that the losing concurrent assignment raises `DbUpdateConcurrencyException`, which maps to 409, and leaves no audit row;
   - `ClaimReferenceWriter` retries on a SQLite unique violation for `Claims.ClaimNumber`, at most 3 attempts in total, then throws `ClaimReferenceGenerationException`, which maps to a generic 500 and an error log. It detects the violation through SQLite's error message text, which is provider-specific;
@@ -349,9 +455,13 @@ Only decisions approved by the author are recorded here.
   The author's own user-secrets and `claims.db` weren't touched.
 
 - **Author's review / changes:** Pending milestone 1 review. No commits made.
+> **Later update (editorial cross-reference, added at final review):** superseded references in this entry:
+> - "the Reporting module isn't created yet, because it has no content until milestone 5": the roadmap was renumbered in the next entry, and Reporting became **milestone 3**;
+> - "The dispatcher arrives in milestone 6": dispatch became **milestone 5**;
+> - the review outcome is in "Milestone 1 review" and "Milestone 1 sign-off"; committed in `30c355d`.
 
 ### 2026-11-27: Milestone 1 review — approvals and required improvements
-- **Prompt (author, abridged):**
+- **Author-submitted prompt (abridged):**
   > "I have reviewed the Milestone 1 completion report … Approved implementation decisions … Required improvements before closing Milestone 1: authentication security, claim reference collision handling, frontend/backend contracts, roadmap … Timebox 5–10 minutes … Stop after verification and report whether Milestone 1 is ready to commit."
 
 **Author approvals:**
@@ -364,15 +474,15 @@ Only decisions approved by the author are recorded here.
 - A 12-character minimum for the demo password.
 - Officer GUIDs in internal assignment entries are acceptable for the MVP.
 
-**AI findings the author challenged (required changes) and why:**
-| Finding in my Milestone 1 report | Author's requirement | Reason |
+**Claude Code findings the author challenged (required changes) and why:**
+| Finding in Claude Code's Milestone 1 report | Author's requirement | Reason |
 |---|---|---|
-| A login timing difference reveals whether an email exists, and there's no rate limiting (listed as a limitation) | Verify against a dummy hash for unknown emails; give identical failure responses; add built-in rate limiting; add non-timing tests | Account enumeration and password guessing are security risks, not acceptable limitations |
+| A login timing difference reveals whether an email exists, and there's no rate limiting (listed as a limitation) | Verify against a dummy hash for unknown emails; give identical failure responses; add built-in rate limiting; add non-timing tests | Account enumeration and password guessing are security risks, not acceptable limitations *(Claude Code's summary of the author's requirement)* |
 | The reference retry detects collisions by matching message text | Use SQLite error codes where possible; retry only duplicate-reference violations; document any remaining message dependence | Message matching is fragile, and could retry unrelated failures |
 | Six frontend/backend contract differences | The backend is authoritative (GUIDs, §8.2 shapes, `version`, a separate activities endpoint, seed and report figures); define the activity DTO; don't change the frontend now | The mock is temporary; the API is the system of record |
 | The roadmap still listed tests as milestone 3 and reporting as milestone 5 | Reporting becomes milestone 3; fix inconsistent references | Matches the author's current development roadmap |
 
-**AI implementation choices:**
+**Claude Code implementation choices:**
 - **Login:**
   - `DummyPasswordHash` creates one real PBKDF2 hash of a random, discarded secret per process. Unknown emails are verified against it, so every login runs exactly one verification;
   - one `InvalidCredentials()` result is used for unknown email, wrong password and inactive account.
@@ -405,27 +515,29 @@ Only decisions approved by the author are recorded here.
 - **Repository checks:** frontend unchanged (0 changes); nothing tracked or untracked-to-commit matches `*.db`, `bin/`, `obj/`, `node_modules` or `dist`; no secret values found.
 
 - **Author's review / changes:** Pending. Ready for the author's commit if accepted. No commits made.
+> **Later update (editorial cross-reference, added at final review):** accepted after the login investigation; see "Local demo login returned 401" and "Milestone 1 sign-off". Code committed in `30c355d`; the sign-off entry was committed later, in `715d7de`.
 
 ### 2026-11-27: Local demo login returned 401 — investigation and resolution
-- **Prompt (author, abridged):** "The seeded claimant account consistently returns 401 Unauthorized. Investigate and resolve the local demo authentication issue … Do not print passwords, password hashes, JWT signing keys or access tokens … If the development database needs to be recreated, ask for my approval first."
+- **Author-submitted prompt (abridged):** "The seeded claimant account consistently returns 401 Unauthorized. Investigate and resolve the local demo authentication issue … Do not print passwords, password hashes, JWT signing keys or access tokens … If the development database needs to be recreated, ask for my approval first."
 
-**Investigation (AI, all checks redacted):**
+**Investigation (Claude Code, all checks redacted):**
 - **Which database:** the running API (Development, port 5186) used `backend/src/ClaimsPlatform.Api/claims.db`. That's the default connection string, and nothing overrode it.
 - **Environment variables:** no `Jwt__*`, `Seed__*` or `ConnectionStrings__*` variables were set in the API process or in the shell. Environment variables would take priority over user-secrets, but none applied.
 - **Database contents:** 6 markets and the migration were present, but **0 users and 0 claims**. `claimant.sg@demo.local` didn't exist.
-- **Secrets, inspected by length and shape only:** `Seed:DemoUserPassword` was **10 characters**, below the approved 12-character minimum.
+- **Secrets, inspected for shape only (values never read out):** `Seed:DemoUserPassword` was **shorter than the approved 12-character minimum**.
 
 **Root cause:** the seeder (correctly) refused to create users with a too-short demo password, and claims weren't seeded because there were no users. Every login therefore returned the generic 401, by design. The authentication code was working correctly.
 
-**Contributing factors (AI):**
+**Contributing factors (Claude Code):**
 - The seeder's warning said the password was "not configured" even when it was configured but too short, which was misleading.
 - Idempotent seeding wasn't the cause, because the Users table was empty. It *would* block a password change once users exist; that's now documented in the README.
 
-**Incident during the investigation (AI error):**
-- `openssl rand -base64 64`, the command I had put in the README, wraps its output at 64 characters, so the stored JWT signing key contained a line break.
-- My redacted `dotnet user-secrets list` check filtered only the first line, so **the last 24 characters of the local signing key were printed into the conversation**.
-- I disclosed this immediately and recommended rotating the key. The author rotated it.
-- Fix: the README command is now `openssl rand -base64 48 | tr -d '\n'` (a single line, 64 characters). Later checks report secret length and line count only, never values.
+**Incident during the investigation (Claude Code error):**
+- `openssl rand -base64 64`, the command Claude Code had put in the README, wraps long output onto several lines, so the stored JWT signing key contained a line break.
+- Claude Code's redacted `dotnet user-secrets list` check filtered only the first line of each value, so **a trailing portion of the local signing key was printed into the conversation** (the value is not reproduced anywhere in this repository).
+- Claude Code disclosed this immediately and recommended rotating the key. The author rotated it.
+- Fix: the README command is now `openssl rand -base64 48 | tr -d '\n'`, which produces single-line output. Later checks reported only whether a secret met its minimum and was single-line, never its value or exact length.
+- **Lessons learned:** redaction must handle multi-line values, so it's safer to report properties (present, long enough, single-line) than to filter printed output; key-generation commands should produce single-line output; any accidental exposure is disclosed immediately and the key rotated.
 
 **Resolution:**
 - **Author:**
@@ -434,14 +546,14 @@ Only decisions approved by the author are recorded here.
   - restarted the API.
 
   No database reset was needed: users were seeded on startup because the table was empty.
-- **AI changes (logging and docs only; login logic unchanged):**
+- **Claude Code changes (logging and docs only; login logic unchanged):**
   - the seeder warning now tells "not configured" and "shorter than 12 characters" apart, and says demo logins will fail;
   - README: corrected key command and an "If demo logins return 401" note.
 
   Build clean; **144/144 tests pass**.
 
 **Verification (actually run against the author's running API; no secrets, hashes or tokens printed):**
-- **Secrets shape:** demo password 15 characters; signing key 64 characters on a single line.
+- **Secrets shape (no values or exact lengths recorded):** the demo password meets the 12-character minimum; the signing key is a single line and meets the 32-byte minimum.
 - **Database:** 6 markets, 16 users (7 claimants, 7 officers, 2 managers), 4 manager market grants, 24 claims (SG 9; AU, HK, ID, MY, TH 3 each), 65 activities. SG has all 7 statuses, and 2 SG claimants and 2 SG officers. All 16 password hashes use the PBKDF2 v3 format and are distinct (salted). No row contains the plain-text password.
 - **Logins:**
 
@@ -459,11 +571,11 @@ Only decisions approved by the author are recorded here.
 
 ### 2026-11-27: Milestone 1 sign-off — authentication verified manually and automatically
 - **Root cause and resolution:** see the previous entry.
-  - **Cause:** the demo password was 10 characters, below the 12-character minimum, so the seeder created no users and every login returned 401 by design.
-  - **Fix:** the author set a valid password, rotated the JWT signing key (part of the old key had been exposed by an AI redaction error), and restarted the API.
+  - **Cause:** the demo password was shorter than the 12-character minimum, so the seeder created no users and every login returned 401 by design.
+  - **Fix:** the author set a valid password, rotated the JWT signing key (part of the old key had been exposed by a Claude Code redaction error), and restarted the API.
   - **Code:** the login logic was unchanged. Only the seeder warning text and the README were changed.
 - **Author's manual verification:** the author signed in through Swagger (`POST /api/auth/login`) after rotating the key and setting the password. Reported as successful.
-- **AI re-check (actually run, no secrets printed):**
+- **Claude Code re-check (actually run, no secrets printed):**
 
   | Account | Login | `/me` | Role | Markets |
   |---|---|---|---|---|
@@ -476,10 +588,10 @@ Only decisions approved by the author are recorded here.
   - 59 files are staged by the author;
   - the staged set contains no `*.db`, `bin`/`obj`, `node_modules`, `dist`, user-secrets file or secret values;
   - last full run: build clean, **144/144 tests passing**.
-- **Status:** Milestone 1 complete and ready for the author's commit. No commits were made by the AI, and milestone 2 has not started.
+- **Status:** Milestone 1 complete and ready for the author's commit. No commits were made by Claude Code, and milestone 2 has not started.
 
 ### 2026-11-27: Milestone 2 — claims APIs, business workflows and transactional outbox
-- **Prompt (author, abridged):**
+- **Author-submitted prompt (abridged):**
   > "Act as a Senior ASP.NET Core Software Engineer … You are now authorised to begin Milestone 2: Claims APIs and Business Workflows."
 
   It had nine sections:
@@ -499,7 +611,7 @@ Only decisions approved by the author are recorded here.
 - D1–D28 and the scope above.
 - **Outbox persistence brought forward into milestone 2** at the author's request. §14 is updated so milestone 5 now covers dispatch and publishing.
 
-**AI implementation choices (for review):**
+**Claude Code implementation choices (for review):**
 - **Endpoint placement:** the Claims HTTP endpoints are in the API host (`Api/Endpoints/ClaimsEndpoints.cs`), not in the module, so the Claims module stays free of ASP.NET Core (the milestone 1 decision). Identity keeps its own endpoints. **Pending approval.**
 - **Application layer (`ClaimsService`, no MediatR):**
   - validates request shape (field-level 400s), resolves the scope with `ApplyScope` (404 outside it), checks `version` (409 `StaleVersionException`), then calls exactly one domain method and saves once;
@@ -522,7 +634,7 @@ Only decisions approved by the author are recorded here.
   - search by claimant name is staff-only.
 - **ProblemDetails mapping added:** `RequestValidationException` → 400 with an `errors` map; `ResourceNotFoundException` → 404; inactive account mid-token → 401; JSON errors → 400.
 
-**Challenges (AI):**
+**Challenges (Claude Code):**
 - An `await` inside a lambda in a test, and nullability warnings, caused a compile error. The first test run after it therefore used stale API test binaries, and I discarded those results.
 - One wrong test expectation: six actions give version 6, not 7.
 - A bug in the live-verification script (return arity).
@@ -555,9 +667,10 @@ Only decisions approved by the author are recorded here.
   - **Outbox:** ClaimSubmitted 3, ClaimAssigned 3, ClaimStatusChanged 8, ClaimDecisionMade 2. That matches the successful actions exactly. No rows contain the internal-note marker, and all 16 are unpublished (`ProcessedAt` NULL).
 
 - **Author's review / changes:** Pending milestone 2 review. No commits made.
+> **Later update (editorial cross-reference, added at final review):** the endpoint placement and the contract additions marked pending here were approved as D29–D33 in "Milestone 2 review". Committed in `f9c8b78`.
 
 ### 2026-11-27: Milestone 2 review — approvals, final verification and sign-off
-- **Prompt (author, abridged):**
+- **Author-submitted prompt (abridged):**
   > "I have reviewed the Milestone 2 completion report. Approved decisions 1–9 … Final verification: pagination maximum; filtering/search/pagination never bypass ownership or market restrictions; claimant-facing responses expose no internal notes or staff identities; every mutation produces audit entries and outbox events atomically; failures and conflicts leave no orphans; build, test, frontend unchanged, nothing sensitive tracked … Include the outstanding Milestone 1 journal sign-off without rewriting or fabricating historical entries."
 
 **Author decisions (approved), recorded as D29–D33:**
@@ -568,12 +681,12 @@ Only decisions approved by the author are recorded here.
 5. `assignedTo` = `me` / `unassigned` / officer id, subject to access-scope validation (D31).
 6. Outbox persistence in milestone 2; dispatch and Kafka publishing in milestone 5 (D32).
 7. `ClaimSubmitted` is the only creation event, and `ClaimStatusChanged` covers transitions between existing states (D33).
-8. **AI recommendation deferred by the author:** the activity sequence number is deferred beyond the MVP. The same-timestamp ordering limitation is documented (§11.1).
+8. **Claude Code recommendation deferred by the author:** the activity sequence number is deferred beyond the MVP. The same-timestamp ordering limitation is documented (§11.1).
 9. **Limitation accepted by the author:** the SQLite ASCII-only case-insensitive search limitation (§11.1).
 
 **Milestone 1 sign-off entry:** the entry "Milestone 1 sign-off — authentication verified manually and automatically" was written earlier, and was staged but missing from commit `30c355d`. It remains in the file **unchanged**; nothing historical was rewritten.
 
-**AI work in this step (verification only; no production-code changes and no new features):**
+**Claude Code work in this step (verification only; no production-code changes and no new features):**
 - Added 4 integration tests (`ClaimsScopeAndAtomicityTests`):
   1. **Scope:** filters, search and paging can't widen scope. A claimant searching another claimant's reference or name gets 0 results; `?market=MY` gets 403; `assignedTo` gets 400. MY and HK/AU staff searching SG names, references or SG officers get no SG claims. Page-by-page results match the full list. `pageSize=100` gives 200, while `pageSize=101` and `page=0` give 400.
   2. **Claimant-facing responses** (list, detail, activities) contain no staff names, no `assignedOfficer`/`claimant` fields, no seeded internal-note text and no officer GUID.
@@ -597,10 +710,10 @@ Only decisions approved by the author are recorded here.
 - **`dotnet test`: 171 passed, 0 failed** (117 domain, 54 integration).
 - **Repository:** frontend unchanged; no `*.db`, `bin`/`obj`, `node_modules` or `dist` files tracked or waiting to be committed; no secret values found.
 
-- **Status:** Milestone 2 is ready for the author's commit. No commits were made by the AI, and milestone 3 has not started.
+- **Status:** Milestone 2 is ready for the author's commit. No commits were made by Claude Code, and milestone 3 has not started.
 
 ### 2026-11-27: Milestone 3 — reporting, analytics and backend verification
-- **Prompt (author, abridged):**
+- **Author-submitted prompt (abridged):**
   > "Act as a Senior ASP.NET Core Software Engineer with experience in insurance claims management and financial reporting systems … implement Milestone 3: Reporting, Analytics and Backend Verification."
 
   It had nine sections:
@@ -616,7 +729,7 @@ Only decisions approved by the author are recorded here.
 
   **The prompt's own rule:** "The approved architecture is authoritative … Report material conflicts rather than silently changing the architecture."
 
-**Conflicts identified (AI) and how I handled them, without changing the architecture:**
+**Conflicts identified (Claude Code) and how I handled them, without changing the architecture:**
 
 | Prompt asks for | Approved architecture | Handling |
 |---|---|---|
@@ -625,7 +738,7 @@ Only decisions approved by the author are recorded here.
 | Officer access "per the approved role-access matrix" | §8.3: reporting is **Manager only** | Officers get 403 |
 | Workload "completed claims where applicable" | §8.3 workload = open counts by status + oldest open age | Not included. Attributing completed claims to the *current* assignee would misstate who completed them (see the proposal) |
 
-**AI implementation choices:**
+**Claude Code implementation choices:**
 - **Module:** a new `ClaimsPlatform.Modules.Reporting` project, referencing SharedKernel and Claims (entity types only, one direction). It has no ASP.NET Core reference; endpoints are in the API host, following the D29 pattern.
 - **Data access:** the shared `DbContext` with `AsNoTracking`. **Database-level aggregation:** one `GroupBy(market, status)` query with `Count` and `Sum(ClaimedAmount)`/`Sum(ApprovedAmount)`, which translate to EF's exact `ef_sum`. The three exposure figures are combined in C# `decimal`. No caching.
 - **Definitions** (all per market and currency; markets with no data return zeros):
@@ -647,7 +760,7 @@ Only decisions approved by the author are recorded here.
   - durations are computed in memory over activity rows, which is fine at MVP scale;
   - seeded history uses synthetic timestamps, so seeded durations are illustrative only.
 
-**Defect found and fixed (AI):**
+**Defect found and fixed (Claude Code):**
 - **The bug:** milestone 2 API timestamps were serialised **without `Z`** (for example `"2026-10-10T03:22:00"`), because SQLite returns `DateTime` with `Kind = Unspecified`. Clients would have shifted every time by their own UTC offset. A new reporting test caught an 8-hour shift on this UTC+8 machine.
 - **The fix:** a `ConfigureConventions` UTC value converter for every `DateTime`/`DateTime?`. The stored format is unchanged; EF reports no model changes and no migration was needed.
 - **Regression test:** `UtcTimestampTests` checks the raw claim, activity and report timestamp strings.
@@ -688,14 +801,15 @@ Only decisions approved by the author are recorded here.
   The existing authentication and claims workflows (login, submit, assign, approve, settle) worked in the same run.
 
 - **Author's review / changes:** Pending milestone 3 review. No commits made; frontend integration not started.
+> **Later update (editorial cross-reference, added at final review):** the team-performance proposal was approved and implemented as D35, the additive fields and the UTC fix were approved as D34 ("Milestone 3 refinement"), and officer report access was approved as D36. Committed in `4725827`.
 
 ### 2026-11-27: Milestone 3 refinement — historical performance endpoint and staff-visibility review
-- **Prompt (author, abridged):**
+- **Author-submitted prompt (abridged):**
   > "Approve: dashboard totalClaims/unassignedClaims, exposure counts, exclusion of completed claims from workload, UTC converter fix, existing reporting architecture … The original assessment explicitly requires visibility into team workload and performance. Therefore, I approve a minimal historical performance endpoint … GET /api/reports/performance?market=&from=&to= … Manager-only … ClaimActivities as the authoritative source … Review whether the Manager-only policy leaves a requirement gap; propose the smallest secure solution; do not broaden permissions."
 
 **Author decisions:**
 - Approved: the milestone 3 additions and the UTC fix (recorded as D34).
-- **Approved and implemented: the historical performance endpoint (D35), adopting the AI proposal from the previous entry, with these author requirements:**
+- **Approved and implemented: the historical performance endpoint (D35), adopting Claude Code's proposal from the previous entry, with these author requirements:**
   - attribution to the actual actor;
   - manager settlements reported explicitly;
   - a UTC window with `from` inclusive and `to` exclusive, validated;
@@ -705,7 +819,7 @@ Only decisions approved by the author are recorded here.
   - synthetic seed durations documented;
   - no migrations or packages.
 
-**AI implementation choices:**
+**Claude Code implementation choices:**
 - **Location:** `ReportingService.PerformanceAsync` plus `GET /api/reports/performance` in `ReportingEndpoints`, Manager policy.
 - **Query:** activities are joined to scoped claims in the database. Counts are grouped by actor, role and action in the database. Decision rows (actor, occurredAt, submittedAt) are filtered in the database, and mean and median days are computed in C#, rounded to 2 decimals.
 - **Attribution:**
@@ -715,10 +829,11 @@ Only decisions approved by the author are recorded here.
 - **Dates:** ISO 8601; values without an offset are assumed UTC; `from >= to` or an unparseable value gives a field-level 400.
 - **Response:** ids and full names only. `notes` explains the attribution, the window and that seeded durations are synthetic.
 
-**Staff-visibility review (AI finding, pending the author's decision):**
+**Staff-visibility review (Claude Code finding, pending the author's decision):**
 - **The gap:** reporting is Manager-only, so officers have no team workload or performance view. They do have their own queue via `/api/claims?assignedTo=me`.
 - **Smallest secure option:** allow `ClaimsOfficer` on `/reports/workload` and `/reports/performance`, scoped to their single home market, and keep `/reports/dashboard` and `/reports/exposure` (financial) Manager-only.
 - Documented in §8.3 as a proposal. **Permissions unchanged.**
+> **Later update (editorial cross-reference, added at final review):** approved as D36 in the next entry.
 
 **Verification (actually run):**
 - `dotnet build`: 0 warnings, 0 errors. No migration (model unchanged) and no new packages.
@@ -742,9 +857,9 @@ Only decisions approved by the author are recorded here.
 - **Status:** Milestone 3 is ready for the author's commit. No commits were made, and milestone 4 has not started.
 
 ### 2026-11-27: Officer reporting permissions (D36) and Milestone 3 sign-off
-- **Prompt (author, abridged):** "I approve the Milestone 3 implementation and the proposed officer reporting permissions. Allow ClaimsOfficer users to access /api/reports/workload and /api/reports/performance, strictly restricted to their home market. Keep dashboard and exposure Manager-only. Reuse existing authorisation and market-scoping mechanisms … Timebox 5 minutes."
-- **Author decisions:** the Milestone 3 implementation is approved. **The AI's staff-visibility proposal is approved as D36.**
-- **AI implementation:**
+- **Author-submitted prompt (abridged):** "I approve the Milestone 3 implementation and the proposed officer reporting permissions. Allow ClaimsOfficer users to access /api/reports/workload and /api/reports/performance, strictly restricted to their home market. Keep dashboard and exposure Manager-only. Reuse existing authorisation and market-scoping mechanisms … Timebox 5 minutes."
+- **Author decisions:** the Milestone 3 implementation is approved. **The Claude Code's staff-visibility proposal is approved as D36.**
+- **Claude Code implementation:**
   - workload and performance moved from the `Manager` policy to the existing `Staff` policy; dashboard and exposure keep `Manager`;
   - `ReportingService.ResolveMarkets` accepts officers only for those two reports;
   - no new scoping logic: an officer's `MarketAccessScope` already contains only their home market, so the existing §4.5 filter gives 403 for another market and 400 for an unknown one;
@@ -761,7 +876,7 @@ Only decisions approved by the author are recorded here.
 - **Status:** Milestone 3 is ready for the author's commit. No commits were made, and milestone 4 has not started.
 
 ### 2026-11-27: Milestone 4 — frontend and backend integration
-- **Prompt (author, abridged):**
+- **Author-submitted prompt (abridged):**
   > "Act as a Senior Angular and ASP.NET Core Full-Stack Engineer … implement Milestone 4: Frontend and Backend Integration. The backend is the authoritative source … Preserve the existing approved frontend visual design."
 
   It had nine sections:
@@ -777,7 +892,7 @@ Only decisions approved by the author are recorded here.
 
   Priority order: P0 auth → P1 lifecycle → P2 manager → P3 polish. No commits.
 
-**AI implementation choices:**
+**Claude Code implementation choices:**
 - **Data layer:**
   - `core/models.ts` rewritten to mirror the backend DTOs;
   - `core/api/` holds `ClaimsApi`, `ReportsApi`, `ReferenceApi` (cached markets, officer directory) and `toApiError` (ProblemDetails → user-safe message, field errors and a 409 flag);
@@ -803,9 +918,9 @@ Only decisions approved by the author are recorded here.
 - **No new dependencies.** `FormsModule` comes from the already-installed `@angular/forms`.
 
 **Challenges:**
-- zsh glob expansion broke my first leftover-scan command; re-run with quoted patterns.
+- zsh glob expansion broke Claude Code's first leftover-scan command; re-run with quoted patterns.
 - `incidentDate` was sent as `""` when empty, which would cause a JSON binding error; it now sends `null`, so the backend returns a field-level 400.
-- I had first hard-coded the exposure disclaimer; changed it to display the backend's `/reports/exposure` disclaimer.
+- Claude Code had first hard-coded the exposure disclaimer; changed it to display the backend's `/reports/exposure` disclaimer.
 
 **Verification (actually run):**
 - `npx ng build` (production): **succeeded with no warnings** (initial bundle 317 kB raw / 86 kB transferred).
@@ -823,13 +938,14 @@ Only decisions approved by the author are recorded here.
   - officer workload and performance 200, officer dashboard 403; cross-claimant 404, cross-market 404/403; claimant reporting 403;
   - **every response matched the TypeScript interface fields (0 shape problems).**
 - `ng serve` (port 4201): `/`, `/login`, `/claimant`, `/claimant/claims/new`, `/staff`, `/staff/queue`, `/staff/team` and `/staff/claims/{id}` served 200 (SPA shell).
-- **Not verified:** **no browser automation was available**, so no UI was clicked or rendered by the AI. Guard redirects, interceptor sign-out, the expiry timer, conflict banners, loading and empty states, responsive layout and visual fidelity **require the author's manual browser verification** (checklist in the completion report).
+- **Not verified:** **no browser automation was available**, so no UI was clicked or rendered by Claude Code. Guard redirects, interceptor sign-out, the expiry timer, conflict banners, loading and empty states, responsive layout and visual fidelity **require the author's manual browser verification** (checklist in the completion report).
 
 - **Author's review / changes:** Pending milestone 4 review. No commits made, and milestone 5 has not started.
+> **Later update (editorial cross-reference, added at final review):** accepted by the author's manual browser checklist (21/21) in the next entry. Committed in `e87fa8d`.
 
 ### 2026-11-27: Milestone 4 — manual browser acceptance (performed by the author)
-- **Context:** the AI had no browser automation during milestone 4, so UI behaviour was left for the author's manual verification. The author ran a manual acceptance checklist before committing.
-- **Result reported by the author: 21/21 checks passed.** Recorded exactly as reported; the AI did not perform or observe these checks.
+- **Context:** Claude Code had no browser automation during milestone 4, so UI behaviour was left for the author's manual verification. The author ran a manual acceptance checklist before committing.
+- **Result reported by the author: 21/21 checks passed.** Recorded exactly as reported; Claude Code did not perform or observe these checks.
 
 | Area | Account | Check | Author's result |
 |---|---|---|---|
@@ -855,12 +971,12 @@ Only decisions approved by the author are recorded here.
 | | | Verify stale-version conflict handling | ✔ Passed |
 | | | Check desktop and mobile layouts | ✔ Passed |
 
-- **Coverage this closes:** together with the AI's automated evidence (Angular production build, 191 backend tests, the HTTP contract replay with 0 shape mismatches), this covers the UI items left open in milestone 4: guards, session restore, logout, conflict handling, the end-to-end lifecycle and layouts.
+- **Coverage this closes:** together with Claude Code's automated evidence (Angular production build, 191 backend tests, the HTTP contract replay with 0 shape mismatches), this covers the UI items left open in milestone 4: guards, session restore, logout, conflict handling, the end-to-end lifecycle and layouts.
 - **Not covered by this checklist** (reported, not assumed):
   - backend-unavailable messaging;
   - token-expiry sign-out via the timer;
   - the absence of frontend unit tests (still an open decision).
-- **Status:** Milestone 4 accepted by the author's manual testing. Ready for the author's commit. No commits made by the AI.
+- **Status:** Milestone 4 accepted by the author's manual testing. Ready for the author's commit. No commits made by Claude Code.
 
 ### 2026-11-27: Retrospective addendum — prompts made before this journal existed
 - **Why this entry:** the journal was created after the first planning exchanges. The final review found those earlier prompts weren't recorded.
@@ -869,28 +985,28 @@ Only decisions approved by the author are recorded here.
 
 **Prompts and outcomes, in order:**
 
-1. **Initial brief (author):**
+1. **Initial brief (author-submitted):**
    > "Act as a Senior Software Architect … Insurance Claims Management Platform … modular monolith … REST … Kafka event contracts … role-based authorization … audit history … six APAC markets … decimal types … Present your architecture and wait for my approval … Do not overengineer."
-   - **AI:** proposed entities, schema, lifecycle, endpoints, folder structure, rules and the plan, and asked four questions.
+   - **Claude Code:** proposed entities, schema, lifecycle, endpoints, folder structure, rules and the plan, and asked four questions.
 2. **Author decisions:**
    - SG, MY, HK, AU, TH, ID as configurable demo markets (assumptions, not official);
    - JWT with seeded fictional users, three roles, backend enforcement;
    - Kafka limited to contracts + outbox at first;
    - .NET 10 LTS, verifying the SDK before generating anything;
    - update the architecture documentation.
-   - **AI:** found that no .NET SDK was installed and gave installation guidance; wrote `docs/ARCHITECTURE.md`.
+   - **Claude Code:** found that no .NET SDK was installed and gave installation guidance; wrote `docs/ARCHITECTURE.md`.
 3. **Additional requirement (author): multi-market support.**
    - A market on users and claims; officers limited to their market; managers across authorised markets; market filters on reports; market-code validation; no hard-coded market logic.
-   - **AI:** added config-driven markets, `UserMarketAccess` and the filter semantics. It also proposed replacing the Team entity with market scope, later approved as D14.
-4. **Author instruction:** remind the author to update this journal after significant decisions, never fabricating entries or recording unapproved decisions. This was saved as an AI working preference.
+   - **Claude Code:** added config-driven markets, `UserMarketAccess` and the filter semantics. It also proposed replacing the Team entity with market scope, later approved as D14.
+4. **Author instruction:** remind the author to update this journal after significant decisions, never fabricating entries or recording unapproved decisions. This was saved as a Claude Code working preference (memory).
 5. **Author request:** create the project structure inside the working directory, organised into backend, frontend, docs, tests and journal folders.
-   - **AI:** verified the working directory, created the folder skeleton, and noted that the SDK was still missing.
+   - **Claude Code:** verified the working directory, created the folder skeleton, and noted that the SDK was still missing.
 6. **Author request: restructure as frontend-only.**
-   - **AI:** found that a partially built backend had appeared, with most source files missing, and recommended a snapshot before any removal.
+   - **Claude Code:** found that a partially built backend had appeared, with most source files missing, and recommended a snapshot before any removal.
    - The author **overrode** the frontend-only direction and returned the project to the architecture phase. That is the first dated entry in this journal.
 
 ### 2026-11-27: Milestone 5 — asynchronous event publishing, final verification and submission readiness
-- **Prompt (author, abridged):**
+- **Author-submitted prompt (abridged):**
   > "Act as a Senior Software Engineer specialising in distributed systems … implement the final milestone: Asynchronous Event Publishing, Final Verification and Submission Readiness."
 
   It had eight sections:
@@ -905,7 +1021,7 @@ Only decisions approved by the author are recorded here.
 
   No commits.
 
-**AI implementation choices (D38):**
+**Claude Code implementation choices (D38):**
 - **Environment check first:** no Docker, Kafka install or listener on port 9092. `Confluent.Kafka` **2.16.0** (latest stable) was pinned; its bundled `librdkafka.redist` includes `osx-arm64`.
 - **`Infrastructure/Messaging`:**
   - **`MessagingOptions`:** `Provider` None/Kafka, plus dispatcher and Kafka settings. Extra librdkafka settings come from user-secrets or environment variables only.
@@ -918,7 +1034,7 @@ Only decisions approved by the author are recorded here.
   - **`OutboxDispatcher`:** a BackgroundService that drains full batches, uses `NextDelay` exponential backoff capped at 300 s, and honours cancellation.
 - **Default `Provider=None`:** no publisher or dispatcher is registered, events are retained, and the startup log says "Outbox dispatch DISABLED … NOT published". There is no logging publisher, as the author required, which supersedes the D9 wording.
 
-**Bug found by the tests and fixed (AI):**
+**Bug found by the tests and fixed (Claude Code):**
 - **The bug:** I registered `OutboxProcessor` unconditionally. Development DI validation then failed at startup, because no publisher exists with `Provider=None`. **The API would not have started with the default configuration.**
 - **How it was caught:** two existing Development-environment tests failed.
 - **The fix:** register the processor only together with the Kafka publisher; the tests register their own.
@@ -963,12 +1079,13 @@ Only decisions approved by the author are recorded here.
   - **history scan of all 8 commits** (counts only, no values printed): 0 JWT-like tokens, 0 literal signing keys, 0 literal demo passwords, 0 private keys, 0 database or secrets files ever committed;
   - `git diff --check` clean.
   - Reminder: part of an *earlier* local JWT key was once printed into the conversation (not git), and the author rotated it at the time.
-- **Human verification on record:** the author's milestone 4 manual acceptance, 21/21 (see that entry). No new manual browser checks were run by the AI.
+- **Human verification on record:** the author's milestone 4 manual acceptance, 21/21 (see that entry). No new manual browser checks were run by Claude Code.
 
-- **Status:** submission-ready, pending the author's final approval and commit. No commits were made by the AI.
+- **Status:** submission-ready, pending the author's final approval and commit. No commits were made by Claude Code.
+> **Later update (editorial cross-reference, added at final review):** approved by the author in "Final submission-readiness review". Committed in `02d96bc`.
 
 ### 2026-11-27: Final submission-readiness review and author's final approval
-- **Prompt (author, abridged):**
+- **Author-submitted prompt (abridged):**
   > "I have reviewed and approved Milestone 5. I accept the documented MVP limitations … Do not expand the implementation further. Perform one final submission-readiness review: 1 fresh-clone README check … 9 git diff --check … Record my final approval … Do not create a Git commit."
 
 **Author decisions:**
@@ -981,7 +1098,7 @@ Only decisions approved by the author are recorded here.
   - SQLite limitations;
   - no automated frontend tests.
 
-**AI review (actually run, documentation fixes only; no code, dependency or infrastructure changes):**
+**Claude Code review (actually run, documentation fixes only; no code, dependency or infrastructure changes):**
 1. **Fresh-clone simulation:**
    - exported exactly the files that will be committed (`git ls-files -co --exclude-standard`, 128 files: 0 database files, 0 `node_modules`, 0 `bin`/`obj`) to a scratch folder;
    - `dotnet --version` 10.0.404; restore, build (0 warnings), **test 201/201**;
@@ -1006,4 +1123,5 @@ Only decisions approved by the author are recorded here.
 6. **Chubb and proprietary check:** the only occurrence of "Chubb" in tracked files is the journal quoting the author's design restriction ("no Chubb branding"). There are no Chubb logos, assets or information; the only image asset is the project's own "CP" `favicon.svg`.
 7. **Hygiene:** nothing generated or sensitive is tracked or pending; `git diff --check` is clean.
 
-- **Status:** **The author has approved the final state. The project is ready for the author's final commit and submission.** No commits were made by the AI.
+- **Status:** **The author has approved the final state. The project is ready for the author's final commit and submission.** No commits were made by Claude Code.
+> **Later update (editorial cross-reference, added at final review):** the author committed this state as `02d96bc`. This editorial review of the journal is a later, documentation-only change.
