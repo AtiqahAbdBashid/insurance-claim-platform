@@ -759,3 +759,105 @@ Only decisions approved by the author are recorded here.
     - officer.my sees MY and Farah Aziz only.
 - **Verification (actually run):** `dotnet build` with 0 warnings and 0 errors; **`dotnet test`: 191 passed, 0 failed** (117 domain, 74 integration). Frontend unchanged.
 - **Status:** Milestone 3 is ready for the author's commit. No commits were made, and milestone 4 has not started.
+
+### 2026-11-27: Milestone 4 — frontend and backend integration
+- **Prompt (author, abridged):**
+  > "Act as a Senior Angular and ASP.NET Core Full-Stack Engineer … implement Milestone 4: Frontend and Backend Integration. The backend is the authoritative source … Preserve the existing approved frontend visual design."
+
+  It had nine sections:
+  1. Typed API services and a central base URL (`http://localhost:5186`); GUIDs and decimal strings; no frontend business logic.
+  2. Real login, `/me`, JWT interceptor, session restore, logout, expiry, guards, 401/403 handling; remove the persona switcher; document the token-storage trade-offs.
+  3. The claimant portal.
+  4. The officer portal, including team workload and performance.
+  5. The manager portal: reports, disclaimers, assignment; never cross-currency totals.
+  6. Resolve all documented contract mismatches.
+  7. Loading, empty and error states; explicit 409 handling with no silent retry; duplicate-submit prevention.
+  8. Remove mock runtime dependencies.
+  9. Verification. If browser automation is unavailable, say exactly what was and wasn't verified.
+
+  Priority order: P0 auth → P1 lifecycle → P2 manager → P3 polish. No commits.
+
+**AI implementation choices:**
+- **Data layer:**
+  - `core/models.ts` rewritten to mirror the backend DTOs;
+  - `core/api/` holds `ClaimsApi`, `ReportsApi`, `ReferenceApi` (cached markets, officer directory) and `toApiError` (ProblemDetails → user-safe message, field errors and a 409 flag);
+  - `src/environments/environment.ts` holds the single API base URL.
+- **Authentication:**
+  - `AuthState` (signals + `sessionStorage`, with no `HttpClient`, to avoid a dependency cycle with the interceptor);
+  - `AuthService` (login, `restore()` via `provideAppInitializer` and `/me`, logout, an expiry timer);
+  - a functional `authInterceptor` (bearer token only for the API origin; a 401 outside login clears the session and redirects to `/login?reason=expired`);
+  - `roleGuard`/`guestGuard`.
+  - The trade-offs are documented in §8.5: this is **not production-grade**, and the production recommendation is an HttpOnly cookie or a backend-for-frontend.
+- **Removed:** `core/mock/*`, `demo-session.service.ts`, the "View as" persona switcher, and the prototype toasts and simulated mutations. The login page lists demo account *emails* only (they pre-fill the field); no passwords are in source.
+- **Screens** (visual design preserved, reusing the existing CSS; only alert, field-error, pager and disabled-button styles added):
+  - **Claimant:** dashboard (paged list, action-required banners, counts from backend totals); submission (field-level 400s; market and currency shown from the account, never sent); detail (stepper, information-request response, withdrawal with confirmation, decision and settlement card, server-redacted timeline).
+  - **Officer:** dashboard (own queue + home-market workload); queue (market, status, assignment, search, paging); assessment (self-assign, request information, approve with a claimant-facing explanation separate from internal notes, reject, settle; panels shown from role, assignment and status as hints only); team page (workload + performance for the home market).
+  - **Manager:** dashboard (`/reports/dashboard` + `/reports/exposure` per market and currency, with the backend's disclaimer text); assign/reassign (officer directory filtered by the claim's market); workload & performance page (snapshot vs history clearly separated; date-range filter; manager settlements shown separately; the backend's notes, including the synthetic-durations disclaimer).
+- **Concurrency and errors:**
+  - every command sends `version`;
+  - a 409 shows "This claim was updated by another action … Review them before trying again" and reloads the claim and timeline, with **no automatic retry**;
+  - 403 and 404 also reload;
+  - buttons are disabled while a request is in flight;
+  - a status-0 network failure shows "Cannot reach the server"; there's no mock fallback.
+- **Contract mismatches resolved on the frontend** (backend unchanged): GUIDs; `market{code,name}`; `assignedOfficer`/`claimant` objects; `version`; the separate activities endpoint; the actor object (`displayName` rendered); the paged list; actual report field names; UTC timestamps rendered with `DatePipe`; and backend figures used everywhere.
+- **No new dependencies.** `FormsModule` comes from the already-installed `@angular/forms`.
+
+**Challenges:**
+- zsh glob expansion broke my first leftover-scan command; re-run with quoted patterns.
+- `incidentDate` was sent as `""` when empty, which would cause a JSON binding error; it now sends `null`, so the backend returns a field-level 400.
+- I had first hard-coded the exposure disclaimer; changed it to display the backend's `/reports/exposure` disclaimer.
+
+**Verification (actually run):**
+- `npx ng build` (production): **succeeded with no warnings** (initial bundle 317 kB raw / 86 kB transferred).
+- **Frontend tests: none exist.** The project has no test target or test runner (generated with `--skip-tests`); adding one is a decision for the author.
+- `dotnet build` with 0 warnings; **`dotnet test`: 191 passed, 0 failed** (backend unchanged).
+- **HTTP contract replay** (`contract.py`) against an isolated API (port 5199, scratch database, throwaway secrets), using the Angular services' exact paths, bodies and `Origin: http://localhost:4200`:
+  - CORS preflights allowed the origin and the `Authorization` header;
+  - login 200, `/me` 200, wrong password 401, invalid token 401, no token 401;
+  - submit 201 (SG/SGD, `"1875.40"`, no officer field for the claimant);
+  - officer search found the claim → self-assign → request information → claimant respond;
+  - approve with a **stale version gave 409** ("version 4, request used 3"); approve `"1800.005"` gave 400 with the `approvedAmount` field error; approve after reload 200; settle 200;
+  - the claimant saw Settled, `"1800.00"` and the explanation, with timeline actors "You"/"Claims team" and no internal-note leak;
+  - manager dashboard, exposure, workload, performance and officer directory all 200;
+  - assign + reassign 200; the unassigned SG count went 2 → 3 (submit) → 2 (assign), so reports refresh;
+  - officer workload and performance 200, officer dashboard 403; cross-claimant 404, cross-market 404/403; claimant reporting 403;
+  - **every response matched the TypeScript interface fields (0 shape problems).**
+- `ng serve` (port 4201): `/`, `/login`, `/claimant`, `/claimant/claims/new`, `/staff`, `/staff/queue`, `/staff/team` and `/staff/claims/{id}` served 200 (SPA shell).
+- **Not verified:** **no browser automation was available**, so no UI was clicked or rendered by the AI. Guard redirects, interceptor sign-out, the expiry timer, conflict banners, loading and empty states, responsive layout and visual fidelity **require the author's manual browser verification** (checklist in the completion report).
+
+- **Author's review / changes:** Pending milestone 4 review. No commits made, and milestone 5 has not started.
+
+### 2026-11-27: Milestone 4 — manual browser acceptance (performed by the author)
+- **Context:** the AI had no browser automation during milestone 4, so UI behaviour was left for the author's manual verification. The author ran a manual acceptance checklist before committing.
+- **Result reported by the author: 21/21 checks passed.** Recorded exactly as reported; the AI did not perform or observe these checks.
+
+| Area | Account | Check | Author's result |
+|---|---|---|---|
+| Claimant portal | `claimant.sg@demo.local` | Login and verify navigation | ✔ Passed |
+| | | Submit a new claim | ✔ Passed |
+| | | View claim details and status | ✔ Passed |
+| | | Respond to an information request | ✔ Passed |
+| | | View approval and settlement | ✔ Passed |
+| Officer portal | `officer.sg@demo.local` | Login and view incoming claims | ✔ Passed |
+| | | Find and self-assign the new claim | ✔ Passed |
+| | | Request additional information | ✔ Passed |
+| | | Approve the claim | ✔ Passed |
+| | | Settle the claim | ✔ Passed |
+| | | View team workload and performance | ✔ Passed |
+| Manager portal | `manager.sea@demo.local` | Login and view dashboard | ✔ Passed |
+| | | Verify market filtering | ✔ Passed |
+| | | Verify exposure is separated by currency | ✔ Passed |
+| | | View workload and performance | ✔ Passed |
+| | | Assign or reassign an eligible claim | ✔ Passed |
+| Security and usability | — | Verify logout and protected routes | ✔ Passed |
+| | | Verify session restoration after refresh | ✔ Passed |
+| | | Verify wrong-role navigation is blocked | ✔ Passed |
+| | | Verify stale-version conflict handling | ✔ Passed |
+| | | Check desktop and mobile layouts | ✔ Passed |
+
+- **Coverage this closes:** together with the AI's automated evidence (Angular production build, 191 backend tests, the HTTP contract replay with 0 shape mismatches), this covers the UI items left open in milestone 4: guards, session restore, logout, conflict handling, the end-to-end lifecycle and layouts.
+- **Not covered by this checklist** (reported, not assumed):
+  - backend-unavailable messaging;
+  - token-expiry sign-out via the timer;
+  - the absence of frontend unit tests (still an open decision).
+- **Status:** Milestone 4 accepted by the author's manual testing. Ready for the author's commit. No commits made by the AI.

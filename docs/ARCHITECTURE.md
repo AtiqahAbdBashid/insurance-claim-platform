@@ -57,6 +57,7 @@ Scope: 2–3 hour technical assessment prototype
 | D34 | **Reporting additions approved:**<br>• dashboard `totalClaims` and `unassignedClaims`;<br>• exposure `openClaimCount` and `approvedUnpaidClaimCount`;<br>• completed claims excluded from current workload;<br>• UTC timestamp converter (all API timestamps end in `Z`). | Clearer summaries. Workload stays a pure current snapshot. Unambiguous instants for clients |
 | D35 | **Historical performance endpoint** `GET /reports/performance?market=&from=&to=`, Manager only. Built from `ClaimActivities` and attributed to the **actual actor**. Officer metrics: approvals, rejections, settlements, decisions (approvals + rejections), mean and median days from submission to decision (null when there are none). Manager settlements are listed separately. Window in UTC: `from` inclusive, `to` exclusive. No rankings, targets or SLAs | Meets the assessment's team-performance visibility requirement with exact, auditable attribution |
 | D36 | **Officers may read `/reports/workload` and `/reports/performance`, restricted to their home market.** `/reports/dashboard` and `/reports/exposure` stay Manager-only | Gives officers the team visibility the assessment requires without exposing financial exposure. It reuses the `Staff` policy and the existing `MarketAccessScope` (an officer's scope is just their home market) |
+| D37 | **Frontend integration (milestone 4):** typed `HttpClient` services per API area, with the base URL in `src/environments/environment.ts` (`http://localhost:5186`). JWT bearer via a functional interceptor; the token and expiry are kept in `sessionStorage` (§8.5); `/api/auth/me` restores the session at app start; role route guards are for usability only. The mock persona switcher and all mock data were removed; nothing falls back to mock data | One authoritative contract (D28), minimal dependencies, and a clearly stated MVP security posture |
 
 ---
 
@@ -496,7 +497,7 @@ Results are ordered by `occurredAt` ascending. A claim outside the caller's scop
 
 Exposure is aggregated per market and currency and **never** summed across currencies. There's no foreign-exchange conversion in the MVP (D11).
 
-### 8.4 Frontend integration rules (D28)
+### 8.4 Frontend integration rules (D28): applied in milestone 4
 
 The milestone 0.5 UI prototype uses temporary mock interfaces. When it's connected to the API in milestone 4:
 - **IDs are backend GUIDs.** The mock's string keys, such as `'claimant.sg'`, are discarded.
@@ -506,6 +507,19 @@ The milestone 0.5 UI prototype uses temporary mock interfaces. When it's connect
 - **The UI design is not changed by integration.** Only the data layer is replaced.
 
 ---
+
+### 8.5 Frontend session and token storage (D37)
+
+| Aspect | MVP implementation | Trade-off / production recommendation |
+|---|---|---|
+| Storage | Access token + `expiresAt` in **`sessionStorage`**. The user profile is always re-fetched from `/api/auth/me` | Survives a reload but not closing the tab, and isn't shared across tabs. **Readable by any script on the page (XSS)**. Production should use an HttpOnly, Secure, SameSite cookie or a backend-for-frontend |
+| Sending | A functional `HttpInterceptor` adds `Authorization: Bearer …` to calls to `environment.apiBaseUrl` only | Tokens are never sent to other origins |
+| Expiry | A timer signs the user out at `expiresAt`. Any 401 (except from login) clears the session and redirects to `/login?reason=expired` | No refresh tokens: the user signs in again after 60 minutes |
+| Restore | An app initializer calls `/api/auth/me` before routing. An invalid, expired or revoked token, or an unreachable API, starts the app signed out | |
+| Guards | `roleGuard`/`guestGuard` control navigation only. **The backend enforces every permission** | |
+| Secrets | No passwords, keys or tokens in source. Demo account *emails* are shown on the login page; the password is local configuration | |
+
+This is **not production-grade authentication**. It is a local MVP design.
 
 ## 9. Integration events (Kafka-ready)
 
@@ -663,6 +677,9 @@ journal/
 | **The duplicate-reference detector identifies the column from SQLite's message text** (§6.1) | Provider-specific | Accepted. Pinned by regression tests |
 | **Login rate limiting is partitioned by client IP** (D27) | Behind a proxy it needs forwarded-header configuration | Accepted. Not needed locally |
 | **Outbox rows are persisted, not published** (D32) | `ProcessedAt` stays NULL until milestone 5 | By design |
+| **No frontend unit-test runner.** The Angular app was generated with `--skip-tests` | Frontend behaviour is verified through the production build, an HTTP contract replay and manual browser checks | Adding Vitest is a decision for the author (new dev dependencies) |
+| **`/api/auth/login` returns `expiresAt` with a `+00:00` offset rather than `Z`.** It's a `DateTimeOffset` | Still unambiguous UTC; browsers parse it correctly | Accepted. The contract was not changed |
+| **Claimant dashboard counts use several small paged queries** (one `totalCount` per status) | A few extra requests per page load | Accepted for the MVP. A claimant summary endpoint could replace them later |
 | **Workload is a current snapshot only.** It is based on `Claims.AssignedOfficerId` and holds no history | It can't show who handled a claim in the past | By design. Historical attribution comes from `/reports/performance` (D35) |
 | **Seeded performance durations are synthetic.** The seeder replays fixed time offsets, so every seeded decision takes 2.38 days | Seeded durations demonstrate the calculation only, not real performance | Documented in the response `notes` and the README |
 | **Performance rows show the officer's *current* home market**, while counts come from the claims' markets | An officer who moved markets would show their new market | Accepted for the MVP. The data model has no market-move history |
@@ -729,7 +746,7 @@ Checked on 2026-11-27:
 | 1 | **Backend foundation:**<br>• `global.json` (D20), solution and modules;<br>• domain model with the lifecycle (§7.2), money rules (§6.3) and reference generation with bounded retry (§6.1);<br>• EF Core + SQLite, initial migration, concurrency token;<br>• JWT auth, roles, `MarketAccessScope`, login hardening (D27);<br>• idempotent fictional seed (D23);<br>• OpenAPI/Swagger, ProblemDetails, health, CORS;<br>• tests | ✔ Implemented. Build and tests pass; awaiting the author's commit |
 | 2 | **Claims workflow API:**<br>• submit, list (filters, search, paging), detail;<br>• activities (§8.2 DTO, server-side redaction);<br>• assign/reassign, request-information, respond, approve, reject, settle, withdraw;<br>• officers list;<br>• `version` checks, market filters (§4.5);<br>• **transactional outbox persistence of the four §9 events**;<br>• tests | ✔ Implemented. 167 tests pass; live lifecycle, rejection, access-control and concurrency checks passed; awaiting review |
 | 3 | **Reporting module** (`ClaimsPlatform.Modules.Reporting`): dashboard (claims summary), exposure (D24), workload, **historical performance (D35)**, all with market filters; tests | ✔ Implemented. 190 tests pass; live figures and attribution reconciled independently; ready to commit |
-| 4 | **Frontend integration:** connect the approved Angular UI to the API following §8.4 (auth interceptor, guards, real data) | The claimant → officer → manager flow works in the browser |
+| 4 | **Frontend integration:** the approved Angular UI connected to the API following §8.4 and §8.5 (auth interceptor, guards, real data, role-based screens, conflict handling) | ✔ Implemented and accepted. Angular production build passes; 191 backend tests pass; HTTP contract replay passed; **author's manual browser acceptance: 21/21 checks passed** (journal) |
 | 5 | **Event publishing:** `OutboxDispatcher` (`BackgroundService`), `IIntegrationEventPublisher` with a logging publisher, retry and `Attempts` handling. The Kafka adapter remains a stretch goal. Outbox *persistence* was delivered in milestone 2. Final README | Persisted events are marked `ProcessedAt` after publishing and appear in the log |
 | Stretch | Kafka publisher + docker-compose broker, per-market approval limits, idempotency keys | n/a |
 | Deferred | `ClaimDocuments` and file uploads, unprompted claimant submissions (D18), a standalone internal-notes endpoint (D21), foreign-exchange conversion (D11) | n/a |

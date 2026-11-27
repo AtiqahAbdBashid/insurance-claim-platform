@@ -315,3 +315,11 @@ textarea.input { height: auto; padding: 10px 12px; resize: vertical; }
   .stats { grid-template-columns: 1fr 1fr; }
   .stat-value { font-size: 22px; }
 }
+
+/* ---------- Integration additions (milestone 4) ---------- */
+.alert-error { background: var(--danger-soft); border-color: #f2c4c0; color: #8a1f17; }
+.field-error { color: var(--danger); font-size: 12px; }
+.pager { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 16px; }
+.nav-button { background: none; border: 0; width: 100%; cursor: pointer; text-align: left; font: inherit; }
+.content-alert { padding-bottom: 0; }
+.btn:disabled { opacity: .55; cursor: not-allowed; }

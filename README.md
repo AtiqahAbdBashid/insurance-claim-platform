@@ -2,7 +2,7 @@
 
 A prototype claims platform for claimants, claims officers and managers across six configurable demo APAC markets (SG, MY, HK, AU, TH, ID). Built as a modular monolith.
 
-> Status: **Milestone 3 (reporting) implemented, awaiting review.** The backend provides authentication, the complete claim lifecycle API with audit trail, transactional outbox persistence, and manager reporting (claims summary, indicative exposure, workload). Frontend integration (milestone 4) and event publishing (milestone 5) come later, following [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) §14. The Angular app in `frontend/` is still the approved UI prototype, running on mock data.
+> Status: **Milestone 4 (frontend integration) implemented, awaiting review.** The Angular app now uses the real API (authentication, claims, reporting). Previously: The backend provides authentication, the complete claim lifecycle API with audit trail, transactional outbox persistence, and manager reporting (claims summary, indicative exposure, workload). Frontend integration (milestone 4) and event publishing (milestone 5) come later, following [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) §14. The Angular app in `frontend/` is still the approved UI prototype, running on mock data.
 
 ## Repository layout
 
@@ -102,6 +102,27 @@ Lists are paginated (`page`, `pageSize` 1–100, default 20) and return `{ items
 **If demo logins return 401:** check the API's startup log for a `Seed:DemoUserPassword` warning. If the password is missing or shorter than 12 characters, no users are created. Set a valid password and restart; the users are created automatically while the Users table is empty. Seeding is idempotent, so **changing the password after users exist doesn't update their hashes**. In that case, reset the demo data as described below.
 
 To reset the demo data, stop the API, delete `backend/src/ClaimsPlatform.Api/claims.db`, and start it again.
+
+## Running the complete application
+
+Two terminals, from the repository root:
+
+```bash
+# Terminal 1: API on http://localhost:5186 (needs the user-secrets above)
+dotnet run --project backend/src/ClaimsPlatform.Api --launch-profile http
+
+# Terminal 2: Angular app on http://localhost:4200 (project-local, pinned Angular CLI)
+cd frontend/claims-web
+npm ci
+npx ng serve
+```
+
+Open http://localhost:4200 and sign in with a demo account (for example `claimant.sg@demo.local`, `officer.sg@demo.local` or `manager.sea@demo.local`) using your local demo password.
+
+- **API URL:** the frontend calls the API at `environment.apiBaseUrl` (`frontend/claims-web/src/environments/environment.ts`).
+- **CORS:** allowed for `localhost:4200` and `127.0.0.1:4200` in Development.
+- **Session storage:** the token is kept in `sessionStorage` for the tab session. This is a local MVP design, not production-grade (see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) §8.5).
+- **Production build:** `npx ng build` (output in `frontend/claims-web/dist/`).
 
 ## History
 

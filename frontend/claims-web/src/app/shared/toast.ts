@@ -5,7 +5,7 @@ export class ToastService {
   readonly message = signal<string | null>(null);
   private timer?: ReturnType<typeof setTimeout>;
 
-  /** Prototype feedback for actions that would call the API in the real implementation. */
+  /** Short success confirmation after a completed API operation. */
   show(message: string): void {
     this.message.set(message);
     clearTimeout(this.timer);
@@ -18,7 +18,7 @@ export class ToastService {
   template: `
     @if (toast.message(); as m) {
       <div class="toast" role="status">
-        <strong>Prototype</strong><span>{{ m }}</span>
+<span>{{ m }}</span>
       </div>
     }`,
 })

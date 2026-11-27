@@ -1,7 +1,8 @@
 import { Component, computed, inject, input, model } from '@angular/core';
-import { MockDataService } from '../core/mock/mock-data.service';
+import { toSignal } from '@angular/core/rxjs-interop';
+import { ReferenceApi } from '../core/api/reference-api.service';
 
-/** Market selector limited to the caller's authorised markets (ARCHITECTURE.md §4.5). '' = all authorised. */
+/** Market selector limited to the signed-in user's authorised markets (§4.5). '' = all authorised markets. */
 @Component({
   selector: 'app-market-filter',
   template: `
@@ -9,15 +10,15 @@ import { MockDataService } from '../core/mock/mock-data.service';
       <span>Market</span>
       <select class="select" (change)="value.set($any($event.target).value)" [disabled]="markets().length < 2">
         @if (markets().length > 1) { <option value="" [selected]="value() === ''">All authorised markets</option> }
-        @for (m of options(); track m.code) {
-          <option [value]="m.code" [selected]="value() === m.code">{{ m.name }} ({{ m.code }})</option>
+        @for (m of markets(); track m) {
+          <option [value]="m" [selected]="value() === m">{{ names()[m] ?? m }} ({{ m }})</option>
         }
       </select>
     </label>`,
 })
 export class MarketFilter {
-  private readonly data = inject(MockDataService);
   readonly markets = input.required<string[]>();
   readonly value = model('');
-  protected readonly options = computed(() => this.data.markets.filter((m) => this.markets().includes(m.code)));
+  private readonly all = toSignal(inject(ReferenceApi).markets(), { initialValue: [] });
+  protected readonly names = computed(() => Object.fromEntries(this.all().map((m) => [m.code, m.name])) as Record<string, string>);
 }
