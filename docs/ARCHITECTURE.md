@@ -1,6 +1,6 @@
 # Insurance Claims Management Platform — Architecture
 
-Status: **Milestone 0 (architecture and planning) complete, 2026-11-27. Awaiting the instruction to begin Milestone 1.** No application code yet. An earlier backend prototype was removed on 2026-11-27 and kept under the local git tag `backend-prototype-snapshot`. This document is the approved source of truth. All decisions D1–D26 are approved by the author.
+Status: **Milestone 0 (architecture) and 0.5 (UI prototype) complete. Milestone 1 (backend foundation) implemented 2026-11-27 and awaiting the author's review.** No application code yet. An earlier backend prototype was removed on 2026-11-27 and kept under the local git tag `backend-prototype-snapshot`. This document is the approved source of truth. All decisions D1–D26 are approved by the author.
 Scope: 2–3 hour technical assessment prototype
 
 ---
@@ -27,7 +27,7 @@ Scope: 2–3 hour technical assessment prototype
 | D4 | **Three roles: `Claimant`, `ClaimsOfficer`, `Manager`** | Matches the business user groups exactly; no speculative roles. |
 | D5 | **Authorization enforced in the API**, Angular guards are UX only | The browser is untrusted. Every endpoint has a role policy, and every claim query is filtered by a server-side access scope (ownership + market). |
 | D6 | **Task-based commands** (`/approve`, `/reject`, …) instead of `PATCH status` | Each business action gets its own validation, authorization and a single meaningful audit entry. |
-| D7 | **State machine inside the `Claim` aggregate** | One source of truth for valid transitions; trivially unit-testable; impossible to bypass from a controller. |
+| D7 | **State machine inside the `Claim` aggregate.** It also enforces business permissions (ownership, assignee, manager-only reassignment) through transport-agnostic domain exceptions. The domain has no HTTP types or status codes; the API layer maps exceptions to responses (§8.0). | One source of truth for valid transitions; trivially unit-testable; impossible to bypass from a controller. |
 | D8 | **Append-only `ClaimActivity` written in the same transaction** as the change | The audit trail can never disagree with the claim state. No update/delete paths exist. |
 | D9 | **Transactional outbox + pluggable `IIntegrationEventPublisher`** | Events are persisted atomically with state changes, so nothing is lost or phantom-published. A logging publisher ships now; a Kafka producer is a drop-in implementation selected by config. No broker setup until the core is complete. |
 | D10 | **`decimal` for money in C#; amounts are decimal strings on the wire; precision follows each currency's `CurrencyDecimals`; currency comes from the market** (§6.3) | Avoids binary floating-point error both on the server and in JavaScript clients. The client never chooses the currency, so it can't mismatch the market. No currency is assumed to have two decimal places. |
@@ -47,6 +47,8 @@ Scope: 2–3 hour technical assessment prototype
 | D24 | **Exposure definitions** (§8.3):<br>• **Open claimed exposure** = claimed amounts of `Submitted`, `UnderReview` and `PendingInformation` claims.<br>• **Approved unpaid liability** = approved amounts of `Approved` claims awaiting settlement.<br>• **Combined indicative outstanding exposure** = the sum of the two, which never overlap.<br>`Settled`, `Rejected` and `Withdrawn` claims are excluded. Everything is reported per market and currency. | Clear, non-overlapping categories that a manager can reconcile. Claimed exposure is **not** an actuarial reserve or a confirmed financial obligation, and must never be labelled as one. |
 | D25 | **IDR keeps 2 decimal places, as in ISO 4217.** Other precisions (0 and 3 decimals) are tested with **isolated unit tests** that use test-only market definitions. There is no seventh production market. | Follows the standard. Proves the precision logic is driven by configuration without adding demo scope. |
 | D26 | **Angular CLI deferred until the frontend milestone, then installed per project with a pinned version** (as a devDependency, run through `npx ng`), not globally | Reproducible builds and no machine-wide dependency. Nothing is installed during the backend milestones. |
+| D27 | **Login hardening:**<br>• every login runs exactly one PBKDF2 verification, using a per-process dummy hash when the email is unknown;<br>• unknown email, wrong password and inactive account get an identical 401 ProblemDetails;<br>• built-in ASP.NET Core rate limiting on `POST /api/auth/login`: a fixed window per client IP, 10 attempts per 60 s by default, configurable under `RateLimiting:Login`, 429 ProblemDetails with `Retry-After`. | Reduces account enumeration through response content or timing, and slows password guessing, using only framework features. |
+| D28 | **The backend API contract is authoritative for frontend integration** (§8.4). Backend GUIDs, seed data and reporting figures win over the temporary UI-prototype mock. | The mock was built for design approval only. The API is the system of record. |
 
 ---
 
@@ -202,6 +204,8 @@ OutboxMessages   (Id GUID PK, EventType TEXT, MarketCode TEXT(2), AggregateId GU
 - **Format:** `{MarketCode}-{yyyy}-{8 random Crockford base32 characters}`, for example `SG-2026-7K3M9QXD`. This alphabet leaves out the easily confused characters I, L, O and U.
 - **Generation:** the application creates the reference at submission. The year comes from the submission date in the market's time zone.
 - **Uniqueness:** enforced at the database level by a unique index on `Claims.ClaimNumber`.
+- **Only duplicate references are retried:** `IClaimNumberConflictDetector` (SQLite implementation in Infrastructure) classifies a failed insert by structured error codes, `SqliteErrorCode` 19 (SQLITE_CONSTRAINT) and `SqliteExtendedErrorCode` 2067 (SQLITE_CONSTRAINT_UNIQUE). Foreign-key (787), NOT NULL (1299), CHECK and other errors propagate immediately without a retry.
+  - **Known limitation:** SQLite exposes no structured constraint or index name, so the violated column is identified from SQLite's fixed message text `UNIQUE constraint failed: Claims.ClaimNumber`. Regression tests pin this against real SQLite errors. Moving to another database means adding a detector for it, for example one using SQL Server error 2601/2627 and the index name.
 - **Bounded retry:** if an insert hits a unique-constraint violation on `ClaimNumber`, a new reference is generated and the insert retried, **at most 3 attempts in total**. If all attempts fail, the request returns **500** `ProblemDetails` and an error is logged. Practically this should never happen.
 - **Collision risk:** about 1.1 × 10¹² possible references per market per year, so collisions are practically impossible. The constraint is still the guarantee.
 - **Trade-off:** references aren't sequential. A gap-free sequence isn't an MVP requirement.
@@ -407,6 +411,32 @@ Example claim response, staff view. The claimant view leaves out `assignedOffice
 }
 ```
 
+**Activity response: `GET /claims/{id}/activities`** (a separate endpoint, never embedded in the claim; D21, §6.2). Visibility and identity redaction are applied **on the server**, in the query and the response mapping:
+
+| Field | Staff view (ClaimsOfficer, Manager) | Claimant view |
+|---|---|---|
+| `id`, `action`, `fromStatus`, `toStatus`, `occurredAt` | ✔ | ✔ |
+| `notes` | ✔ | ✔ for Public activities only |
+| `visibility` | ✔ (`Public` or `Internal`) | omitted (always Public) |
+| `actor.role` | ✔ | ✔ |
+| `actor.userId`, `actor.fullName` | ✔ | **omitted** |
+| `actor.displayName` | the staff member's full name | `"You"` for the claimant's own entries, `"Claims team"` for any staff entry |
+| Internal rows (`Assigned`, `Reassigned`, `InternalNote`) | included | **never loaded or returned** |
+
+```json
+// Staff view
+{ "id": "…", "action": "Reassigned", "fromStatus": "UnderReview", "toStatus": "UnderReview",
+  "notes": "Reassigned from officer … to Marcus Lim (…).", "visibility": "Internal",
+  "actor": { "role": "Manager", "userId": "…", "fullName": "Sarah Koh", "displayName": "Sarah Koh" },
+  "occurredAt": "2026-11-12T00:18:00Z" }
+// Claimant view
+{ "id": "…", "action": "InformationRequested", "fromStatus": "UnderReview", "toStatus": "PendingInformation",
+  "notes": "Please provide the police report reference number.",
+  "actor": { "role": "ClaimsOfficer", "displayName": "Claims team" }, "occurredAt": "2026-11-09T07:30:00Z" }
+```
+
+Results are ordered by `occurredAt` ascending. A claim outside the caller's scope returns 404 before any activity is read.
+
 ### 8.3 Reporting (Manager only; all honour the market filter rules in §4.5)
 
 | Method | Route | Returns |
@@ -440,6 +470,15 @@ Example claim response, staff view. The claimant view leaves out `assignedOffice
 ```
 
 Exposure is aggregated per market and currency and **never** summed across currencies. There's no foreign-exchange conversion in the MVP (D11).
+
+### 8.4 Frontend integration rules (D28)
+
+The milestone 0.5 UI prototype uses temporary mock interfaces. When it's connected to the API in milestone 4:
+- **IDs are backend GUIDs.** The mock's string keys, such as `'claimant.sg'`, are discarded.
+- **Claim shape follows §8.2**: `market: {code, name}`, `assignedOfficer: {id, fullName}` (staff view only), and **`version`**, which every state-changing command must send back.
+- **Activities come from the separate endpoint above.** They are not embedded in the claim, and the frontend does no redaction of its own.
+- **Seed data and report figures come from the backend.** For example, the HK and AU exposure differs from the mock because the backend seeds 24 claims, not 20.
+- **The UI design is not changed by integration.** Only the data layer is replaced.
 
 ---
 
@@ -537,6 +576,11 @@ journal/
 - Only the assignee may decide.
 - Claimants never receive `Internal` activities, internal notes, assignment history or staff identities. This is enforced in backend queries and response mapping (D21, §6.2).
 
+**Authentication (D27)**
+- Login responses don't reveal whether an email exists, through either content or a hash-verification cost difference.
+- Login is rate-limited per client IP (429 with `Retry-After`).
+- Behind a reverse proxy, forwarded headers must be configured, or all clients would share one IP partition. That isn't needed for local development.
+
 **Secrets (D22)**
 - No signing keys, credentials or secrets are committed.
 - A missing or too-short JWT key fails startup.
@@ -620,25 +664,25 @@ Checked on 2026-11-27:
 | Node.js | Yes (frontend) | v24.21.0 | ✔ Supported by Angular CLI 22 (`^24.15.0`) |
 | npm | Yes (frontend) | 11.19.0 | ✔ |
 | Git | Yes | 2.39.3 (Apple Git) | ✔ |
-| Angular CLI | Yes (frontend milestone) | Not installed | **Deferred until milestone 4** (D26). Installed per project with a pinned version, not globally. The exact command will be agreed at milestone 4 |
+| Angular CLI | Yes (frontend) | 22.3.0, project-local devDependency of `frontend/claims-web` | ✔ Installed during milestone 0.5 at the author's request (D26: project-local and pinned, not global) |
 | Docker | Only for the Kafka stretch goal | Not installed | Not needed for the MVP |
 
 ---
 
 ## 14. Implementation plan (prioritised by business value)
 
-| # | Budget | Deliverable | Done when |
-|---|---|---|---|
-| 0 | n/a | SDK installed and verified (§13) | ✔ `dotnet --list-sdks` shows 10.0.404 |
-| 1 | 20 min | Re-check `dotnet --list-sdks`, then create `global.json` (D20). Solution scaffold, `AppDbContext`, market config + catalog, JWT with the key from user-secrets (D22), Swagger with bearer auth, fictional seed users (D23) | `dotnet --version` reports 10.0.4xx in the repo; the app refuses to start without a key; log in via Swagger; `/markets` returns 6 |
-| 2 | 45 min | Claim aggregate, state machine, activity log with visibility (D21), money as strings (§6.3), claim endpoints, `MarketAccessScope`, seed claims (D23) | Full lifecycle works in Swagger; cross-market access blocked; claimant responses contain no internal content |
-| 3 | 20 min | xUnit tests:<br>• transition-matrix theory tests (§7.2);<br>• amount-string validation (§6.3.1);<br>• currency-precision tests with test-only 0- and 3-decimal markets (D25);<br>• the exact `ef_sum` SQLite test (§6.3.2);<br>• market rules;<br>• API tests for 403/404/409, claimant visibility and claimant-to-claimant isolation | `dotnet test` actually run and passing |
-| 4 | 50 min | Angular: login, claimant submit/list/detail + timeline, officer queue + actions | Claimant → officer flow works in the browser |
-| 5 | 20 min | Reporting endpoints + Manager dashboard with market selector | Metrics change with the market filter |
-| 6 | 15 min | Outbox + four event contracts + logging publisher; README | Events appear in the log after each action |
-| Stretch | n/a | Kafka publisher + docker-compose broker, per-market approval limits, idempotency keys | n/a |
-| Deferred | n/a | `ClaimDocuments` and file uploads, unprompted claimant submissions (D18), a standalone internal-notes endpoint (D21), foreign-exchange conversion (D11) | n/a |
+| # | Deliverable | Status / done when |
+|---|---|---|
+| 0 | Architecture and planning | ✔ Complete |
+| 0.5 | Frontend UI prototype on mock data, for design approval | ✔ Complete (design approved) |
+| 1 | **Backend foundation:**<br>• `global.json` (D20), solution and modules;<br>• domain model with the lifecycle (§7.2), money rules (§6.3) and reference generation with bounded retry (§6.1);<br>• EF Core + SQLite, initial migration, concurrency token;<br>• JWT auth, roles, `MarketAccessScope`, login hardening (D27);<br>• idempotent fictional seed (D23);<br>• OpenAPI/Swagger, ProblemDetails, health, CORS;<br>• tests | ✔ Implemented. Build and tests pass; awaiting the author's commit |
+| 2 | **Claims workflow API (Claims module):**<br>• submit, list and detail;<br>• activities (§8.2 DTO);<br>• assign/reassign, request-information, respond, approve, reject, settle, withdraw;<br>• `version` checks, market filters (§4.5), claimant visibility;<br>• tests | Full lifecycle works through the API; 403/404/409 and visibility tests pass |
+| 3 | **Reporting module** (new `ClaimsPlatform.Modules.Reporting` project): dashboard, workload, exposure (D24) with market filters; tests | Figures match the seed data exactly and respect the market filter |
+| 4 | **Frontend integration:** connect the approved Angular UI to the API following §8.4 (auth interceptor, guards, real data) | The claimant → officer → manager flow works in the browser |
+| 5 | **Outbox and events:** the four event contracts (§9), `OutboxDispatcher`, logging publisher; final README | Events appear in the log after each action |
+| Stretch | Kafka publisher + docker-compose broker, per-market approval limits, idempotency keys | n/a |
+| Deferred | `ClaimDocuments` and file uploads, unprompted claimant submissions (D18), a standalone internal-notes endpoint (D21), foreign-exchange conversion (D11) | n/a |
 
-If time runs short, cut from the bottom. Items 1–3 alone already show the domain, security, multi-market scoping and tests.
+Every milestone includes its own tests. If time runs short, cut from the bottom. Milestones 1–3 already show the domain, security, multi-market scoping, reporting and tests.
 
 Every milestone ends with `dotnet build` and `dotnet test` (and the Angular build and tests once the frontend exists) actually run, with the real results reported.

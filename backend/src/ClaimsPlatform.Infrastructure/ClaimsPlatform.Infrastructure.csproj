@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.15" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\ClaimsPlatform.SharedKernel\ClaimsPlatform.SharedKernel.csproj" />
+    <ProjectReference Include="..\Modules\ClaimsPlatform.Modules.Identity\ClaimsPlatform.Modules.Identity.csproj" />
+    <ProjectReference Include="..\Modules\ClaimsPlatform.Modules.Claims\ClaimsPlatform.Modules.Claims.csproj" />
+  </ItemGroup>
+</Project>

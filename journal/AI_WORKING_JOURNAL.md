@@ -245,3 +245,214 @@ Only decisions approved by the author are recorded here.
   The visual design has not yet been reviewed in a browser. That's the author's review step.
 
 - **Author's review / changes:** Pending design review and approval. No commits made.
+
+### 2026-11-27: Milestone 1 — backend foundation
+- **Prompt (author, abridged):**
+  > "Act as a Senior ASP.NET Core Software Engineer … You are now authorised to begin Milestone 1: Backend Foundation."
+
+  It had eight sections:
+  1. Development environment: verify the SDKs, `global.json` (10.0.404, latestPatch), solution, tests, only necessary dependencies.
+  2. Domain layer: entities, lifecycle in `Claim`, claim reference with database uniqueness and bounded retry, currency-specific validation, `decimal` only.
+  3. Persistence: EF Core 10 and SQLite, shared context with per-module configuration, indexes, constraints, concurrency, an initial migration that is verified to apply, the §6.3.2 decimal rules.
+  4. Auth: JWT login, the three roles, market and ownership scope, password hashing, user-secrets and environment variables, never hard-code secrets.
+  5. Seed data: the 16 approved users (2 SG claimants and 2 SG officers), claims across the lifecycle, idempotent, hashes only.
+  6. API foundation: OpenAPI and Swagger, DI, ProblemDetails, a health endpoint, CORS for Angular, money as strings.
+  7. Preserve the frontend and report contract mismatches.
+  8. Testing and verification.
+
+  **Restrictions:**
+  - no workflow or reporting endpoints, Docker, Kafka, MediatR or generic repositories;
+  - no deferred features or commits;
+  - timebox 25–30 minutes.
+
+**Author's approved decisions applied:** D1–D26, the milestone scope above, and the D25 testing approach (test-only 0- and 3-decimal markets).
+
+**AI implementation choices (for review):**
+- **Projects:**
+  - `backend/src/` contains `ClaimsPlatform.Api` (host), `SharedKernel`, `Infrastructure`, `Modules/Identity` and `Modules/Claims`;
+  - `tests/` contains `ClaimsPlatform.Claims.Tests` (domain) and `ClaimsPlatform.Api.Tests` (integration);
+  - `ClaimsPlatform.sln` in classic `.sln` format, to match §10;
+  - **the Reporting module isn't created yet**, because it has no content until milestone 5.
+- **Endpoints and data access:**
+  - minimal APIs grouped per module (`Endpoints/`), not controllers;
+  - modules depend on the base `DbContext` (`Set<T>()`), registered as the Infrastructure `AppDbContext`. That gives D12 and D13 without a reference cycle, and no repositories;
+  - cross-module foreign keys (to Users and Markets) are declared in `AppDbContext`.
+- **Domain:**
+  - assign and reassign are a single `Claim.AssignTo` method, matching the single `/assign` endpoint in §8.2;
+  - besides the state checks (409), the aggregate also enforces ownership (withdraw and respond), assignee rules (decide, request-info, settle), "only a manager reassigns", and "officer market must match the claim". These raise `DomainForbiddenException` (403) or `DomainValidationException` (400);
+  - `Approve` takes the `MarketDefinition` to get the currency precision. I briefly added a `Claims.CurrencyDecimals` column, then removed it because it isn't in the approved §6 schema.
+- **Persistence:**
+  - `Claims.Version` is an EF concurrency token, incremented by every mutation. A test confirms that the losing concurrent assignment raises `DbUpdateConcurrencyException`, which maps to 409, and leaves no audit row;
+  - `ClaimReferenceWriter` retries on a SQLite unique violation for `Claims.ClaimNumber`, at most 3 attempts in total, then throws `ClaimReferenceGenerationException`, which maps to a generic 500 and an error log. It detects the violation through SQLite's error message text, which is provider-specific;
+  - the `OutboxMessages` table is in the initial migration (D19). The dispatcher arrives in milestone 6.
+- **Auth:**
+  - JWT HS256 tokens via `JsonWebTokenHandler`;
+  - claims are `sub`, `role`, `market` and multi-valued `markets`. `MapInboundClaims` is false;
+  - the app fails at startup if `Jwt:SigningKey` is missing or under 32 bytes;
+  - `PasswordHasher<User>` (PBKDF2), with rehash-on-login if needed;
+  - one generic 401 for an unknown user, a wrong password or an inactive account;
+  - `CurrentUserScope` re-reads the user and market grants from the database on each request;
+  - role policies `Claimant`, `ClaimsOfficer`, `Manager` and `Staff`.
+- **Seed data:**
+  - the 16 users, and the 20 claims from the approved frontend mock (same people, references and amounts);
+  - **4 additional claims** (HK, AU, TH, ID), so every market has at least 3, as §12 requires. That makes 24 instead of the "about 30" in §12;
+  - claims replay real domain transitions, and the seeder checks that each ends in its expected status;
+  - the demo password must be at least 12 characters; if it's missing, users aren't seeded and a warning is logged;
+  - Development only: migrate and seed on startup (`Database:MigrateOnStartup`, `Seed:Enabled`).
+- **API host:**
+  - `Microsoft.AspNetCore.OpenApi` generates the document, and `Swashbuckle.AspNetCore.SwaggerUI` only renders the UI, with a bearer security scheme;
+  - `IExceptionHandler` maps exceptions to ProblemDetails (§8.0), and `UseStatusCodePages` turns empty error responses into ProblemDetails;
+  - CORS origins come from configuration (`localhost:4200` and `127.0.0.1:4200` in Development).
+
+**Dependencies introduced:**
+- EF Core Sqlite, Relational and Design 10.0.15;
+- `Microsoft.AspNetCore.Authentication.JwtBearer` 10.0.15;
+- `Microsoft.AspNetCore.OpenApi` 10.0.15;
+- `Swashbuckle.AspNetCore.SwaggerUI` 11.0.1;
+- `Microsoft.AspNetCore.Mvc.Testing` 10.0.15 (tests only);
+- the xUnit template packages.
+
+**Challenges:**
+- `ToTable` needs EF Core *Relational*, which caused the first build failure. Fixed by referencing `Microsoft.EntityFrameworkCore.Relational` in the modules.
+- One test bug: tuple equality on arrays compares references, not contents.
+- One nullability warning in a test.
+- A zsh glob error aborted the first live-run script. Re-ran it as a bash script.
+
+**Verification (actually run):**
+- `global.json` makes `dotnet --version` report 10.0.404. It reported 11.0.100 before.
+- `dotnet restore` and `dotnet build` succeeded with 0 warnings and 0 errors.
+- The `InitialCreate` migration was created, then applied with `dotnet ef database update` to a scratch database: 6 tables plus history.
+- **`dotnet test`: 138 passed, 0 failed** (114 domain, 24 integration). This covers:
+  - the full §7.2 transition matrix;
+  - ownership and assignee rules;
+  - the §6.3.1 amount rules and per-currency precision with test-only markets;
+  - market time zones;
+  - scope and visibility;
+  - the reference format;
+  - exact `ef_sum` aggregation (SG open total 40770.75, and 0.1 + 0.2 = 0.3);
+  - concurrency;
+  - the bounded reference retry;
+  - seed coverage and idempotency;
+  - salted hashes;
+  - login success and failure;
+  - token validation;
+  - startup failing without a key;
+  - OpenAPI, Swagger and CORS.
+- **Live `dotnet run`** with throwaway environment-variable secrets and a scratch database:
+  - `/health` returned 200 "Healthy", and `/openapi/v1.json` and `/swagger` returned 200;
+  - login with a wrong password returned 401, and `/me` without a token returned 401;
+  - manager login, `/me` (SG, ID, MY, TH) and `/markets` (6 markets) worked;
+  - the CORS preflight allowed `http://localhost:4200`;
+  - the database held 6 markets, 16 users, 24 claims and 65 activities;
+  - every password hash had the PBKDF2 v3 prefix, and the plain password appeared in 0 rows.
+
+  The author's own user-secrets and `claims.db` weren't touched.
+
+- **Author's review / changes:** Pending milestone 1 review. No commits made.
+
+### 2026-11-27: Milestone 1 review — approvals and required improvements
+- **Prompt (author, abridged):**
+  > "I have reviewed the Milestone 1 completion report … Approved implementation decisions … Required improvements before closing Milestone 1: authentication security, claim reference collision handling, frontend/backend contracts, roadmap … Timebox 5–10 minutes … Stop after verification and report whether Milestone 1 is ready to commit."
+
+**Author approvals:**
+- 24 seed claims instead of about 30.
+- The Reporting module project is deferred until reporting work begins.
+- Lifecycle methods may enforce business permissions, **provided the domain stays independent of HTTP concepts and status codes**.
+- A shared assign/reassign method.
+- Minimal APIs.
+- Direct `DbContext` use without repositories.
+- A 12-character minimum for the demo password.
+- Officer GUIDs in internal assignment entries are acceptable for the MVP.
+
+**AI findings the author challenged (required changes) and why:**
+| Finding in my Milestone 1 report | Author's requirement | Reason |
+|---|---|---|
+| A login timing difference reveals whether an email exists, and there's no rate limiting (listed as a limitation) | Verify against a dummy hash for unknown emails; give identical failure responses; add built-in rate limiting; add non-timing tests | Account enumeration and password guessing are security risks, not acceptable limitations |
+| The reference retry detects collisions by matching message text | Use SQLite error codes where possible; retry only duplicate-reference violations; document any remaining message dependence | Message matching is fragile, and could retry unrelated failures |
+| Six frontend/backend contract differences | The backend is authoritative (GUIDs, §8.2 shapes, `version`, a separate activities endpoint, seed and report figures); define the activity DTO; don't change the frontend now | The mock is temporary; the API is the system of record |
+| The roadmap still listed tests as milestone 3 and reporting as milestone 5 | Reporting becomes milestone 3; fix inconsistent references | Matches the author's current development roadmap |
+
+**AI implementation choices:**
+- **Login:**
+  - `DummyPasswordHash` creates one real PBKDF2 hash of a random, discarded secret per process. Unknown emails are verified against it, so every login runs exactly one verification;
+  - one `InvalidCredentials()` result is used for unknown email, wrong password and inactive account.
+- **Rate limiting:**
+  - `AddRateLimiter`, a fixed window per client IP, `RateLimiting:Login` (default 10 attempts per 60 s, no queueing);
+  - 429 ProblemDetails with `Retry-After`, applied only to `POST /api/auth/login`;
+  - **limitation:** behind a proxy, forwarded headers are needed; documented in §11.
+- **Collision handling:**
+  - a new `IClaimNumberConflictDetector` in the Claims module, with `SqliteClaimNumberConflictDetector` in Infrastructure. It checks the structured codes (19 / 2067) first, then the `Claims.ClaimNumber` column in the message;
+  - **remaining limitation:** SQLite exposes no structured constraint name, so the column is still identified from message text. Documented in §6.1 and pinned by tests against real SQLite errors.
+- **Domain independence:**
+  - removed status codes from domain and SharedKernel doc comments;
+  - **removed the `Microsoft.AspNetCore.App` framework reference from the Claims module**, so the domain can't reference HTTP types. It builds without it.
+- **Documentation:**
+  - ARCHITECTURE.md: D7 amended; D27 (login hardening) and D28 (backend contract authoritative) added; the §8.2 activity response DTO (staff vs claimant view, server-side redaction); a new §8.4 with integration rules; §6.1 and §11 updated; §13 Angular CLI row corrected; §14 roadmap renumbered (0, 0.5, 1 done; 2 claims workflow, **3 Reporting module**, 4 frontend integration, 5 outbox/events; tests inside every milestone);
+  - README: login protection;
+  - CLAUDE.md: domain transport-agnostic rule and contract-authority rule;
+  - the outbox comment now refers to milestone 5.
+
+**Verification (actually run):**
+- `dotnet build` succeeded with 0 warnings and 0 errors.
+- **`dotnet test`: 144 passed, 0 failed** (114 domain, 30 integration; was 138). The 6 new tests cover:
+  - an unknown email still performing exactly 1 hash verification, counted with a spy hasher rather than measured by time;
+  - unknown-email and wrong-password responses being identical apart from `traceId`;
+  - the 4th login in the window returning 429 problem+json with `Retry-After`, while `/health` is unaffected;
+  - a foreign-key violation propagating after **1** attempt, with no retry;
+  - a real duplicate reference reporting SQLite codes (19, 2067) and being classified as a duplicate;
+  - the classifier rejecting unique violations on other columns, foreign-key, NOT NULL and non-SQLite errors.
+- **Live `dotnet run`** with throwaway secrets and a scratch database: health 200, OpenAPI and Swagger 200, wrong-password login 401, `/me` without a token 401, manager login and `/me` OK, markets 6, CORS preflight OK, 6/16/24 seeded, hashes only.
+- **Repository checks:** frontend unchanged (0 changes); nothing tracked or untracked-to-commit matches `*.db`, `bin/`, `obj/`, `node_modules` or `dist`; no secret values found.
+
+- **Author's review / changes:** Pending. Ready for the author's commit if accepted. No commits made.
+
+### 2026-11-27: Local demo login returned 401 — investigation and resolution
+- **Prompt (author, abridged):** "The seeded claimant account consistently returns 401 Unauthorized. Investigate and resolve the local demo authentication issue … Do not print passwords, password hashes, JWT signing keys or access tokens … If the development database needs to be recreated, ask for my approval first."
+
+**Investigation (AI, all checks redacted):**
+- **Which database:** the running API (Development, port 5186) used `backend/src/ClaimsPlatform.Api/claims.db`. That's the default connection string, and nothing overrode it.
+- **Environment variables:** no `Jwt__*`, `Seed__*` or `ConnectionStrings__*` variables were set in the API process or in the shell. Environment variables would take priority over user-secrets, but none applied.
+- **Database contents:** 6 markets and the migration were present, but **0 users and 0 claims**. `claimant.sg@demo.local` didn't exist.
+- **Secrets, inspected by length and shape only:** `Seed:DemoUserPassword` was **10 characters**, below the approved 12-character minimum.
+
+**Root cause:** the seeder (correctly) refused to create users with a too-short demo password, and claims weren't seeded because there were no users. Every login therefore returned the generic 401, by design. The authentication code was working correctly.
+
+**Contributing factors (AI):**
+- The seeder's warning said the password was "not configured" even when it was configured but too short, which was misleading.
+- Idempotent seeding wasn't the cause, because the Users table was empty. It *would* block a password change once users exist; that's now documented in the README.
+
+**Incident during the investigation (AI error):**
+- `openssl rand -base64 64`, the command I had put in the README, wraps its output at 64 characters, so the stored JWT signing key contained a line break.
+- My redacted `dotnet user-secrets list` check filtered only the first line, so **the last 24 characters of the local signing key were printed into the conversation**.
+- I disclosed this immediately and recommended rotating the key. The author rotated it.
+- Fix: the README command is now `openssl rand -base64 48 | tr -d '\n'` (a single line, 64 characters). Later checks report secret length and line count only, never values.
+
+**Resolution:**
+- **Author:**
+  - rotated `Jwt:SigningKey`;
+  - set a valid demo password of 12+ characters;
+  - restarted the API.
+
+  No database reset was needed: users were seeded on startup because the table was empty.
+- **AI changes (logging and docs only; login logic unchanged):**
+  - the seeder warning now tells "not configured" and "shorter than 12 characters" apart, and says demo logins will fail;
+  - README: corrected key command and an "If demo logins return 401" note.
+
+  Build clean; **144/144 tests pass**.
+
+**Verification (actually run against the author's running API; no secrets, hashes or tokens printed):**
+- **Secrets shape:** demo password 15 characters; signing key 64 characters on a single line.
+- **Database:** 6 markets, 16 users (7 claimants, 7 officers, 2 managers), 4 manager market grants, 24 claims (SG 9; AU, HK, ID, MY, TH 3 each), 65 activities. SG has all 7 statuses, and 2 SG claimants and 2 SG officers. All 16 password hashes use the PBKDF2 v3 format and are distinct (salted). No row contains the plain-text password.
+- **Logins:**
+
+  | Account | Login | `/me` | Role | Authorised markets | `/api/markets` |
+  |---|---|---|---|---|---|
+  | `claimant.sg@demo.local` | 200 | 200 | Claimant | SG | 200 (6 active) |
+  | `officer.sg@demo.local` | 200 | 200 | ClaimsOfficer | SG | 200 |
+  | `manager.sea@demo.local` | 200 | 200 | Manager | SG, ID, MY, TH | 200 |
+  | `manager.north@demo.local` | 200 | 200 | Manager | HK, AU | 200 |
+
+- **Negative checks:** a wrong password returned 401; `/api/markets` and `/api/auth/me` without a token returned 401.
+- **Repository:** frontend unchanged; `claims.db` is git-ignored; no database, `bin`/`obj`, `node_modules` or `dist` files are tracked or waiting to be committed.
+
+- **Author's review / changes:** Milestone 1 assessed as ready to commit, pending the author's own commit. No commits made, and milestone 2 not started.

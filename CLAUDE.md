@@ -33,6 +33,8 @@ Instructions for AI-assisted development in this repository. This is a **2–3 h
 - **Modular monolith:** Identity, Claims and Reporting modules, plus SharedKernel and Infrastructure. Modules interact only through public interfaces.
 - **REST** for synchronous operations, using task-based command endpoints (`/approve`, `/reject`, …), not generic status updates.
 - **Asynchronous events** are written to `OutboxMessages` in the **same transaction** as the state change. They're published through `IIntegrationEventPublisher`, with a logging publisher now and a Kafka implementation later.
+- **The domain layer is transport-agnostic**: no HTTP types or status codes in `SharedKernel` or the module `Domain/` folders. The Claims module has no ASP.NET Core reference. The API layer maps domain exceptions to ProblemDetails.
+- **The backend API contract is authoritative** (D28, ARCHITECTURE §8.4). Never reshape the API to fit the UI-prototype mock.
 - **The claim lifecycle** is enforced only inside the `Claim` aggregate, following the transition matrix in ARCHITECTURE §7.2. Invalid transitions return 409. Only the owning claimant may withdraw, and never after a decision.
 - **Money** (ARCHITECTURE §6.3):
   - use `decimal` in C# and `HasPrecision(18,4)` in the database, never `double` or `float`;

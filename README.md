@@ -2,7 +2,7 @@
 
 A prototype claims platform for claimants, claims officers and managers across six configurable demo APAC markets (SG, MY, HK, AU, TH, ID). Built as a modular monolith.
 
-> Status: **Milestone 0 (architecture and planning) complete.** No application code yet. Implementation will proceed milestone by milestone, backend first, following [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) §14.
+> Status: **Milestone 1 (backend foundation) implemented, awaiting review.** The backend provides authentication, reference data, the domain model, persistence and seed data. Claims workflow and reporting endpoints come in later milestones, following [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) §14. The Angular app in `frontend/` is still the approved UI prototype, running on mock data.
 
 ## Repository layout
 
@@ -11,9 +11,9 @@ A prototype claims platform for claimants, claims officers and managers across s
 | `CLAUDE.md` | Development instructions for AI-assisted work in this repo |
 | `docs/` | Architecture, requirements analysis, schema, API contracts and roadmap. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
 | `journal/` | `AI_WORKING_JOURNAL.md`: the author's log of AI-assisted decisions |
-| `backend/` | ASP.NET Core (.NET 10) Web API (placeholder; to be implemented) |
-| `tests/` | xUnit backend test projects (placeholder; to be implemented) |
-| `frontend/` | Angular + TypeScript client (placeholder; to be implemented) |
+| `backend/src/` | ASP.NET Core (.NET 10) Web API: `ClaimsPlatform.Api` (host), `SharedKernel`, `Infrastructure` (EF Core + SQLite, migrations, seed), `Modules/Identity`, `Modules/Claims` |
+| `tests/` | xUnit: `ClaimsPlatform.Claims.Tests` (domain) and `ClaimsPlatform.Api.Tests` (integration, real SQLite) |
+| `frontend/claims-web/` | Angular UI prototype on mock data (milestone 0.5), not yet connected to the API |
 
 ## Prerequisites
 
@@ -29,13 +29,13 @@ The installed versions are recorded in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.
 
 ## Local configuration (secrets)
 
-The signing key and demo password are **never committed**. Set them locally with .NET user-secrets once the API project exists (milestone 1):
+The signing key and demo password are **never committed**. Set them once with .NET user-secrets. The API project already declares a `UserSecretsId`, so `init` isn't needed:
 
 ```bash
 cd backend/src/ClaimsPlatform.Api
-dotnet user-secrets init
-dotnet user-secrets set "Jwt:SigningKey" "$(openssl rand -base64 64)"
-dotnet user-secrets set "Seed:DemoUserPassword" "<choose a local demo password>"
+dotnet user-secrets set "Jwt:SigningKey" "$(openssl rand -base64 48 | tr -d '\n')"   # single line, 64 characters
+dotnet user-secrets set "Seed:DemoUserPassword" "<choose a local demo password, at least 12 characters>"
+dotnet user-secrets list   # check both keys are set; this prints values locally only
 ```
 
 Alternatively, use environment variables, for example in CI: `Jwt__SigningKey` and `Seed__DemoUserPassword`.
@@ -43,6 +43,40 @@ Alternatively, use environment variables, for example in CI: `Jwt__SigningKey` a
 The API refuses to start if the signing key is missing or shorter than 32 bytes. User-secrets are stored outside the repository, in `~/.microsoft/usersecrets/`.
 
 All seeded users are fictional `@demo.local` accounts. Only salted password hashes are stored in the database; the plain-text demo password exists only in your local user-secrets. The demo user list is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) §12.
+
+## Running the backend
+
+From the repository root:
+
+```bash
+dotnet --version          # must print 10.0.4xx (pinned by global.json)
+dotnet restore
+dotnet build
+dotnet test               # domain + integration tests; each test run uses its own throwaway SQLite file and generated secrets
+dotnet run --project backend/src/ClaimsPlatform.Api --launch-profile http
+```
+
+In Development, startup applies the EF Core migrations and seeds the demo data into `backend/src/ClaimsPlatform.Api/claims.db`. The database file is git-ignored.
+
+To apply migrations manually instead:
+
+```bash
+dotnet ef database update --project backend/src/ClaimsPlatform.Infrastructure --startup-project backend/src/ClaimsPlatform.Api --connection "Data Source=backend/src/ClaimsPlatform.Api/claims.db"
+```
+
+| URL | What it is |
+|---|---|
+| http://localhost:5186/swagger | Interactive API documentation (Development only) |
+| http://localhost:5186/openapi/v1.json | OpenAPI document (Development only) |
+| http://localhost:5186/health | Health check, including database connectivity |
+
+**Demo login:** call `POST /api/auth/login` with one of the fictional accounts in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) §12, such as `claimant.sg@demo.local`, `officer.sg@demo.local` or `manager.sea@demo.local`, and the demo password you set in user-secrets. In Swagger, select **Authorize** and paste the returned `accessToken`.
+
+**Login protection:** `POST /api/auth/login` allows 10 attempts per client IP per 60 seconds. Further attempts get `429 Too Many Requests` with a `Retry-After` header. Change this under `RateLimiting:Login` (`PermitLimit`, `WindowSeconds`). Failed logins always return the same `401` response, whether the email is unknown or the password is wrong.
+
+**If demo logins return 401:** check the API's startup log for a `Seed:DemoUserPassword` warning. If the password is missing or shorter than 12 characters, no users are created. Set a valid password and restart; the users are created automatically while the Users table is empty. Seeding is idempotent, so **changing the password after users exist doesn't update their hashes**. In that case, reset the demo data as described below.
+
+To reset the demo data, stop the API, delete `backend/src/ClaimsPlatform.Api/claims.db`, and start it again.
 
 ## History
 
